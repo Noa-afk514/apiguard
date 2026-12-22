@@ -1,0 +1,116 @@
+{
+  "target_url": "http://127.0.0.1:3000",
+  "generated_at": "2026-12-22T04:56:30.144824+00:00",
+  "summary": {
+    "total": 10,
+    "by_severity": {
+      "Critical": 0,
+      "High": 3,
+      "Medium": 2,
+      "Low": 3,
+      "Info": 2
+    }
+  },
+  "findings": [
+    {
+      "rule_id": "EXP-04",
+      "title": "Unauthenticated Sensitive File Directory Exposed (`/ftp`)",
+      "category": "A05:2021 Security Misconfiguration",
+      "severity": "High",
+      "cvss_score": 7.5,
+      "target": "http://127.0.0.1:3000/ftp",
+      "evidence": "GET http://127.0.0.1:3000/ftp returned HTTP 200 (text/html; charset=utf-8, 11318 bytes).",
+      "remediation": "Disable directory indexing (`serveIndex`) and move operational/backup files outside the web root."
+    },
+    {
+      "rule_id": "EXP-05",
+      "title": "Unauthenticated Encryption Keys Directory Exposed (`/encryptionkeys`)",
+      "category": "A05:2021 Security Misconfiguration",
+      "severity": "High",
+      "cvss_score": 7.5,
+      "target": "http://127.0.0.1:3000/encryptionkeys",
+      "evidence": "GET http://127.0.0.1:3000/encryptionkeys returned HTTP 200 (text/html; charset=utf-8, 7953 bytes).",
+      "remediation": "Remove cryptographic key directories from web-accessible routes immediately."
+    },
+    {
+      "rule_id": "EXP-06",
+      "title": "Unauthenticated Application Logs Directory Exposed (`/support/logs`)",
+      "category": "A05:2021 Security Misconfiguration",
+      "severity": "High",
+      "cvss_score": 7.5,
+      "target": "http://127.0.0.1:3000/support/logs",
+      "evidence": "GET http://127.0.0.1:3000/support/logs returned HTTP 200 (text/html; charset=utf-8, 8892 bytes).",
+      "remediation": "Store logs outside the web root and require admin authentication for log access."
+    },
+    {
+      "rule_id": "HDR-01",
+      "title": "Missing Content-Security-Policy (CSP) Header",
+      "category": "A05:2021 Security Misconfiguration",
+      "severity": "Medium",
+      "cvss_score": 5.4,
+      "target": "http://127.0.0.1:3000",
+      "evidence": "Response from http://127.0.0.1:3000 omitted `content-security-policy` header.",
+      "remediation": "Configure a strict Content-Security-Policy header restricting script-src and object-src."
+    },
+    {
+      "rule_id": "EXP-03",
+      "title": "Unauthenticated Prometheus Metrics Endpoint Exposed",
+      "category": "A05:2021 Security Misconfiguration",
+      "severity": "Medium",
+      "cvss_score": 5.3,
+      "target": "http://127.0.0.1:3000/metrics",
+      "evidence": "GET http://127.0.0.1:3000/metrics returned HTTP 200 (text/plain; version=0.0.4; charset=utf-8, 25196 bytes).",
+      "remediation": "Bind `/metrics` to an internal management interface or enforce authentication/IP allowlisting."
+    },
+    {
+      "rule_id": "CORS-02",
+      "title": "Permissive Wildcard CORS Policy (`Access-Control-Allow-Origin: *`)",
+      "category": "A05:2021 Security Misconfiguration",
+      "severity": "Low",
+      "cvss_score": 3.7,
+      "target": "http://127.0.0.1:3000",
+      "evidence": "Access-Control-Allow-Origin: * (Allow-Credentials: absent)",
+      "remediation": "Restrict `Access-Control-Allow-Origin` to explicit trusted frontend origins."
+    },
+    {
+      "rule_id": "EXP-01",
+      "title": "Publicly Accessible API Documentation (Swagger UI)",
+      "category": "A05:2021 Security Misconfiguration",
+      "severity": "Low",
+      "cvss_score": 3.7,
+      "target": "http://127.0.0.1:3000/api-docs/",
+      "evidence": "GET http://127.0.0.1:3000/api-docs/ returned HTTP 200 (text/html; charset=utf-8, 3106 bytes).",
+      "remediation": "Restrict Swagger/OpenAPI endpoints to internal networks or authenticated engineers in production."
+    },
+    {
+      "rule_id": "HDR-05",
+      "title": "Missing Strict-Transport-Security (HSTS) Header",
+      "category": "A05:2021 Security Misconfiguration",
+      "severity": "Low",
+      "cvss_score": 3.1,
+      "target": "http://127.0.0.1:3000",
+      "evidence": "HSTS header absent on http://127.0.0.1:3000 (served over plain HTTP).",
+      "remediation": "Enforce HTTPS and send `Strict-Transport-Security: max-age=31536000; includeSubDomains`."
+    },
+    {
+      "rule_id": "HDR-04",
+      "title": "Missing Referrer-Policy Header",
+      "category": "A05:2021 Security Misconfiguration",
+      "severity": "Info",
+      "cvss_score": 0.0,
+      "target": "http://127.0.0.1:3000",
+      "evidence": "Response from http://127.0.0.1:3000 omitted `referrer-policy` header.",
+      "remediation": "Set `Referrer-Policy: strict-origin-when-cross-origin` or `no-referrer`."
+    },
+    {
+      "rule_id": "HDR-06",
+      "title": "Information Disclosure via `x-recruiting` Header",
+      "category": "A05:2021 Security Misconfiguration",
+      "severity": "Info",
+      "cvss_score": 0.0,
+      "target": "http://127.0.0.1:3000",
+      "evidence": "x-recruiting: /#/jobs",
+      "remediation": "Remove or suppress the `x-recruiting` response header in production."
+    }
+  ]
+}

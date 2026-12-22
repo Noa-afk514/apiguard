@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>ApiGuard Security Report</title>
+  <style>
+    body { font-family: "Segoe UI", Arial, sans-serif; margin: 32px; color: #111827; background: #f8fafc; }
+    .wrap { max-width: 1020px; margin: 0 auto; background: #ffffff; padding: 28px 34px; border: 1px solid #cbd5e1; border-radius: 6px; }
+    h1 { margin: 0 0 6px 0; color: #0f172a; font-size: 22px; }
+    .meta { color: #475569; font-size: 13px; margin-bottom: 18px; }
+    .kpis { display: flex; gap: 12px; margin-bottom: 20px; }
+    .kpi { flex: 1; padding: 10px 12px; border: 1px solid #e2e8f0; border-top: 4px solid #0f172a; background: #f8fafc; text-align: center; }
+    .kpi .num { font-size: 20px; font-weight: 700; }
+    .kpi .lbl { font-size: 11px; text-transform: uppercase; color: #475569; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; vertical-align: top; }
+    th { background: #0f172a; color: #ffffff; }
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 3px; color: #fff; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+    .Critical { background: #991b1b; }
+    .High { background: #dc2626; }
+    .Medium { background: #d97706; }
+    .Low { background: #0284c7; }
+    .Info { background: #475569; }
+    code { background: #f1f5f9; padding: 1px 4px; border-radius: 3px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>ApiGuard Security &amp; Policy Audit Report</h1>
+    <div class="meta"><strong>Target:</strong> <code>http://127.0.0.1:3000</code> &nbsp;|&nbsp; <strong>Generated:</strong> 2026-12-22T04:56:30.144824+00:00</div>
+    <div class="kpis">
+      <div class="kpi"><div class="num">10</div><div class="lbl">Total</div></div>
+      
+      <div class="kpi"><div class="num">0</div><div class="lbl">Critical</div></div>
+      
+      <div class="kpi"><div class="num">3</div><div class="lbl">High</div></div>
+      
+      <div class="kpi"><div class="num">2</div><div class="lbl">Medium</div></div>
+      
+      <div class="kpi"><div class="num">3</div><div class="lbl">Low</div></div>
+      
+      <div class="kpi"><div class="num">2</div><div class="lbl">Info</div></div>
+      
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 9%;">Rule</th>
+          <th style="width: 10%;">Severity</th>
+          <th style="width: 7%;">CVSS</th>
+          <th style="width: 24%;">Finding</th>
+          <th style="width: 25%;">Evidence</th>
+          <th style="width: 25%;">Remediation</th>
+        </tr>
+      </thead>
+      <tbody>
+        
+        <tr>
+          <td><code>EXP-04</code></td>
+          <td><span class="badge High">High</span></td>
+          <td>7.5</td>
+          <td><strong>Unauthenticated Sensitive File Directory Exposed (`/ftp`)</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
+          <td><code>GET http://127.0.0.1:3000/ftp returned HTTP 200 (text/html; charset=utf-8, 11318 bytes).</code></td>
+          <td>Disable directory indexing (`serveIndex`) and move operational/backup files outside the web root.</td>
+        </tr>
+        
+        <tr>
+          <td><code>EXP-05</code></td>
+          <td><span class="badge High">High</span></td>
+          <td>7.5</td>
+          <td><strong>Unauthenticated Encryption Keys Directory Exposed (`/encryptionkeys`)</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
+          <td><code>GET http://127.0.0.1:3000/encryptionkeys returned HTTP 200 (text/html; charset=utf-8, 7953 bytes).</code></td>
+          <td>Remove cryptographic key directories from web-accessible routes immediately.</td>
+        </tr>
+        
+        <tr>
+          <td><code>EXP-06</code></td>
+          <td><span class="badge High">High</span></td>
+          <td>7.5</td>
+          <td><strong>Unauthenticated Application Logs Directory Exposed (`/support/logs`)</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
+          <td><code>GET http://127.0.0.1:3000/support/logs returned HTTP 200 (text/html; charset=utf-8, 8892 bytes).</code></td>
+          <td>Store logs outside the web root and require admin authentication for log access.</td>
+        </tr>
+        
+        <tr>
+          <td><code>HDR-01</code></td>
+          <td><span class="badge Medium">Medium</span></td>
+          <td>5.4</td>
+          <td><strong>Missing Content-Security-Policy (CSP) Header</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
+          <td><code>Response from http://127.0.0.1:3000 omitted `content-security-policy` header.</code></td>
+          <td>Configure a strict Content-Security-Policy header restricting script-src and object-src.</td>
+        </tr>
+        
+        <tr>
+          <td><code>EXP-03</code></td>
+          <td><span class="badge Medium">Medium</span></td>
+          <td>5.3</td>
+          <td><strong>Unauthenticated Prometheus Metrics Endpoint Exposed</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
+          <td><code>GET http://127.0.0.1:3000/metrics returned HTTP 200 (text/plain; version=0.0.4; charset=utf-8, 25196 bytes).</code></td>
+          <td>Bind `/metrics` to an internal management interface or enforce authentication/IP allowlisting.</td>
+        </tr>
+        
+        <tr>
+          <td><code>CORS-02</code></td>
+          <td><span class="badge Low">Low</span></td>
+          <td>3.7</td>
+          <td><strong>Permissive Wildcard CORS Policy (`Access-Control-Allow-Origin: *`)</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
+          <td><code>Access-Control-Allow-Origin: * (Allow-Credentials: absent)</code></td>
+          <td>Restrict `Access-Control-Allow-Origin` to explicit trusted frontend origins.</td>
+        </tr>
+        
+        <tr>
+          <td><code>EXP-01</code></td>
+          <td><span class="badge Low">Low</span></td>
+          <td>3.7</td>
+          <td><strong>Publicly Accessible API Documentation (Swagger UI)</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
+          <td><code>GET http://127.0.0.1:3000/api-docs/ returned HTTP 200 (text/html; charset=utf-8, 3106 bytes).</code></td>
+          <td>Restrict Swagger/OpenAPI endpoints to internal networks or authenticated engineers in production.</td>
+        </tr>
+        
+        <tr>
+          <td><code>HDR-05</code></td>
+          <td><span class="badge Low">Low</span></td>
+          <td>3.1</td>
+          <td><strong>Missing Strict-Transport-Security (HSTS) Header</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
+          <td><code>HSTS header absent on http://127.0.0.1:3000 (served over plain HTTP).</code></td>
+          <td>Enforce HTTPS and send `Strict-Transport-Security: max-age=31536000; includeSubDomains`.</td>
+        </tr>
+        
+        <tr>
+          <td><code>HDR-04</code></td>
+          <td><span class="badge Info">Info</span></td>
+          <td>0.0</td>
+          <td><strong>Missing Referrer-Policy Header</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
+          <td><code>Response from http://127.0.0.1:3000 omitted `referrer-policy` header.</code></td>
+          <td>Set `Referrer-Policy: strict-origin-when-cross-origin` or `no-referrer`.</td>
+        </tr>
+        
+        <tr>
+          <td><code>HDR-06</code></td>
+          <td><span class="badge Info">Info</span></td>
+          <td>0.0</td>
+          <td><strong>Information Disclosure via `x-recruiting` Header</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
+          <td><code>x-recruiting: /#/jobs</code></td>
+          <td>Remove or suppress the `x-recruiting` response header in production.</td>
+        </tr>
+        
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>

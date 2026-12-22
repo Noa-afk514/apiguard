@@ -1,0 +1,38 @@
+# Declarative Authorization QA Policy for Local OWASP Juice Shop (v20.5.0)
+# Verifies that unauthenticated callers are denied access to protected endpoints.
+
+roles:
+  anonymous: {}
+
+rules:
+  - method: GET
+    path: /rest/basket/1
+    role: anonymous
+    expected_statuses: [401, 403]
+    severity: High
+    cvss_score: 7.5
+    description: Unauthenticated access to customer basket endpoint
+
+  - method: GET
+    path: /api/Users
+    role: anonymous
+    expected_statuses: [401, 403]
+    severity: High
+    cvss_score: 7.5
+    description: Unauthenticated listing of user accounts
+
+  - method: GET
+    path: /api/Complaints
+    role: anonymous
+    expected_statuses: [401, 403]
+    severity: Medium
+    cvss_score: 5.3
+    description: Unauthenticated access to customer complaints
+
+  - method: GET
+    path: /rest/order-history/orders
+    role: anonymous
+    expected_statuses: [401, 403]
+    severity: High
+    cvss_score: 7.5
+    description: Unauthenticated access to accounting order-history endpoint
