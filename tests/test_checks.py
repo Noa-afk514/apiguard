@@ -584,6 +584,32 @@ def test_auth_matrix_404_is_warning_and_429_500_mark_incomplete_exit_2(
     assert by_id["AUTHZ-ERR-03"]["category"] == "ExecutionError"
 
 
+def test_positive_control_defaults_to_200_and_rejects_non_2xx() -> None:
+    parsed = validate_policy_manifest(
+        {
+            "roles": {"user_a": {"bearer_token": "tok-a"}},
+            "rules": [{"method": "GET", "path": "/rest/basket/1", "role": "user_a", "positive_control": True}],
+        }
+    )
+    assert parsed["rules"][0]["expected_statuses"] == [200]
+
+    with pytest.raises(ValueError, match="2xx"):
+        validate_policy_manifest(
+            {
+                "roles": {"user_a": {"bearer_token": "tok-a"}},
+                "rules": [
+                    {
+                        "method": "GET",
+                        "path": "/rest/basket/1",
+                        "role": "user_a",
+                        "positive_control": True,
+                        "expected_statuses": [403],
+                    }
+                ],
+            }
+        )
+
+
 def test_cli_inspect_jwt_stdin_and_version_flag() -> None:
     future_exp = int(time.time()) + 3600
     token = ".".join([_b64json({"alg": "HS256"}), _b64json({"sub": "1", "iat": int(time.time()), "exp": future_exp}), "sig"])

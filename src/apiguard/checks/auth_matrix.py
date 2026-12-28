@@ -122,13 +122,18 @@ def validate_policy_manifest(policy: dict[str, Any], *, resolve_env: bool = True
                 f"defined roles: {sorted(validated_roles)}."
             )
 
-        expected_raw = rule.get("expected_statuses", [401, 403])
+        default_statuses = [200] if positive_control else [401, 403]
+        expected_raw = rule.get("expected_statuses", default_statuses)
         if not isinstance(expected_raw, list) or not expected_raw:
             raise ValueError(f"Rule #{idx} 'expected_statuses' must be a non-empty list of integers.")
         expected: list[int] = []
         for code in expected_raw:
             if isinstance(code, bool) or not isinstance(code, int) or not (100 <= code <= 599):
                 raise ValueError(f"Rule #{idx} has invalid HTTP status code {code!r}.")
+            if positive_control and not (200 <= code <= 299):
+                raise ValueError(
+                    f"Rule #{idx} positive_control requires 2xx expected_statuses, got {code}."
+                )
             expected.append(code)
 
         severity_raw = rule.get("severity", "High")
