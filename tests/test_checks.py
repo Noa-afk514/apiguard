@@ -164,3 +164,10 @@ def test_cli_inspect_jwt_command() -> None:
     result = runner.invoke(app, ["inspect-jwt", token])
     assert result.exit_code == 0
     assert "ApiGuard Audit Summary" in result.stdout
+
+
+def test_cli_version_flag() -> None:
+    runner = CliRunner()
+    result = runner.invoke(app, ["--version"])
+    assert result.exit_code == 0
+    assert "ApiGuard v" in result.stdout

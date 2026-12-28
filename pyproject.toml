@@ -10,6 +10,18 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Aditya Mundhe", email = "mundheaditya083@gmail.com" }]
+keywords = ["security", "appsec", "api-security", "owasp", "bola", "jwt", "cors", "cli"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Security",
+]
 dependencies = [
   "httpx>=0.27.0",
   "PyYAML>=6.0",
@@ -23,6 +35,11 @@ dev = [
   "pytest>=8.0.0",
   "ruff>=0.5.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Noa-afk514/apiguard"
+Repository = "https://github.com/Noa-afk514/apiguard"
+Issues = "https://github.com/Noa-afk514/apiguard/issues"
 
 [project.scripts]
 apiguard = "apiguard.cli:app"

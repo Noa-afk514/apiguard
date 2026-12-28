@@ -1,124 +1,305 @@
-# ApiGuard — Automated REST API Security Posture & Authorization Policy Auditor
+<div align="center">
 
-![Python](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/pytest-8%20passed-brightgreen)
-![Linter](https://img.shields.io/badge/ruff-clean-000000)
-![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white)
-![License](https://img.shields.io/badge/License-MIT-green)
+# 🛡️ ApiGuard
 
-**Author:** Aditya Mundhe ([LinkedIn](https://www.linkedin.com/in/aditya-mundhe-84b69b375) | [TryHackMe Top 9%](https://tryhackme.com/p/Novaonline74) | `mundheaditya083@gmail.com`)
+**Shift-Left REST API Security Posture, Authorization Policy (BOLA/BFLA) & JWT Auditor**
 
-> **A lightweight, CI/CD-ready Python CLI for AppSec engineers, VAPT analysts, and developers to verify REST API security posture, prevent BOLA/IDOR authorization regressions, and audit JWT claim hygiene before code ships.**
+[![CI](https://github.com/Noa-afk514/apiguard/actions/workflows/ci.yml/badge.svg)](https://github.com/Noa-afk514/apiguard/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![Ruff](https://img.shields.io/badge/Linter-Ruff-D7FF64?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22C55E)](./LICENSE)
 
----
+*Deterministic API security verification, multi-role RBAC/IDOR policy enforcement, and offline JWT hygiene linting — built to run in sub-second CI/CD quality gates.*
 
-## 1. Motive & Problem Statement
+[Quick Start](#quick-start) · [How It Works](#architecture--5-phase-pipeline) · [Rule Reference](#rule-reference) · [Policy Manifest](#declarative-rbac--bola-policy-manifest) · [CI/CD Gate](#cicd-integration-github-actions)
 
-Modern web applications and microservices rely heavily on REST APIs, yet traditional vulnerability scanners struggle in two critical areas:
-
-1. **Blindness to Business-Layer Access Control:** Scanners cannot automatically tell whether an anonymous caller or `User B` should be permitted to access `/rest/basket/1` or `/api/Users` without explicit role expectations—leaving **Broken Object Level Authorization (BOLA/IDOR)** and **Broken Function Level Authorization (BFLA)** undetected until manual VAPT engagements or production incidents.
-2. **Slow Feedback Loops:** Heavy DAST suites are difficult to run inside fast pull-request pipelines, causing missing security headers, permissive CORS rules, exposed Swagger/Prometheus endpoints, and weak JWT configurations to slip into staging and production.
-
-**ApiGuard** solves this by shifting deterministic API security posture checks and declarative role-based authorization verification left into a sub-second CLI tool and GitHub Actions quality gate.
+</div>
 
 ---
 
-## 2. Core Security Concepts & Standards Alignment
+## Why ApiGuard?
 
-* **OWASP API Security Top 10 (2023):**
-  * `API1:2023` Broken Object Level Authorization (BOLA) & `API5:2023` Broken Function Level Authorization — enforced via declarative multi-role policy assertions (`AUTHZ-*`).
-  * `API2:2023` Broken Authentication — offline RFC 7519 JWT header/claim hygiene checks (`JWT-*`).
-  * `API8:2023` Security Misconfiguration — HTTP security headers, cookie attribute validation (`HttpOnly`, `Secure`, `SameSite`), and CORS trust-boundary checks (`HDR-*`, `COOKIE-01`, `CORS-*`).
-  * `API9:2023` Improper Inventory Management — unauthenticated OpenAPI/Swagger, Prometheus `/metrics`, and operational directory checks (`EXP-*`).
-* **Defense-in-Depth & Origin Trust Boundaries:** Validates both browser-side protections (`CSP`, `HSTS`, `X-Frame-Options` / `frame-ancestors`, `X-Content-Type-Options`) and cross-origin access controls (flagging wildcard `*` or arbitrary `Origin` reflection with credentials).
-* **CVSS v3.1 Severity Mapping & CI Policy Gating:** Every finding includes a standardized severity tier, CVSS score, verifiable evidence, and concrete engineering remediation, with `--fail-on <Severity>` exit codes for automated pipeline enforcement.
+Traditional scanners miss the two things engineering and AppSec teams care about most:
+
+| The Gap | How ApiGuard Solves It |
+| :--- | :--- |
+| **Blindness to Business-Layer Access Control** | Traditional DAST cannot know whether `anonymous` or `User B` should be blocked from `/rest/basket/1` or `/api/Users`. ApiGuard enforces **declarative YAML authorization assertions** across roles to catch **BOLA/IDOR** and **BFLA** regressions before merge. |
+| **Heavy, Slow Security Feedback Loops** | Instead of waiting on slow black-box crawlers, ApiGuard runs deterministic **HTTP header, cookie, CORS, SPA-aware exposure, and offline JWT hygiene** checks in seconds, exiting non-zero on `--fail-on <Severity>` in CI/CD. |
 
 ---
 
-## 3. Working Methodology (5-Phase Execution Pipeline)
+## Standards & Coverage
 
-```mermaid
-flowchart LR
-    A["Target URL + Policy YAML"] --> B["Phase 1: HTTP Headers & Cookies"]
-    B --> C["Phase 2: CORS Origin Probe"]
-    C --> D["Phase 3: SPA-Aware Exposure Checks"]
-    D --> E["Phase 4: Declarative RBAC / BOLA Matrix"]
-    E --> F["Phase 5: Offline JWT Linter"]
-    F --> G["Rich CLI + JSON + HTML Report + CI Gate"]
+* **OWASP API Security Top 10 (2023)**
+  * `API1:2023` Broken Object Level Authorization & `API5:2023` Broken Function Level Authorization (`AUTHZ-*`)
+  * `API2:2023` Broken Authentication — offline RFC 7519 JWT header/claim auditing (`JWT-*`)
+  * `API8:2023` Security Misconfiguration — CSP/HSTS/clickjacking headers, `Set-Cookie` flags, leaky banners, and CORS origin trust boundaries (`HDR-*`, `COOKIE-01`, `CORS-*`)
+  * `API9:2023` Improper Inventory Management — SPA-aware Swagger/OpenAPI, Prometheus `/metrics`, and sensitive directory probes (`EXP-*`)
+* **CVSS v3.1 Severity Mapping & Actionable Remediation** — every finding outputs standardized severity (`Critical` → `Info`), CVSS score, raw evidence, and concrete engineering remediation across Rich terminal tables, JSON, and self-contained HTML reports.
+
+---
+
+## Quick Start
+
+> **Requires:** Python `3.11+`
+
+### Zero-Setup Run (`uvx`) or Global CLI Install (`uv` / `pipx`)
+
+Run ApiGuard immediately without cloning or managing virtual environments:
+
+```bash
+# Run ephemerally with uvx (no global install)
+uvx --from git+https://github.com/Noa-afk514/apiguard.git apiguard --help
+
+# Or install globally as an isolated CLI tool
+uv tool install git+https://github.com/Noa-afk514/apiguard.git
+# Alternative with pipx:
+pipx install git+https://github.com/Noa-afk514/apiguard.git
 ```
 
-1. **Phase 1 — Transport, Headers & Cookie Audit (`headers.py`):** Evaluates response headers against hardened defaults, flags `CSP frame-ancestors` awareness to avoid clickjacking false positives, inspects `Set-Cookie` flags, and identifies leaky banners (`Server`, `X-Powered-By`, `X-Recruiting`).
-2. **Phase 2 — CORS Trust Boundary Check (`cors.py`):** Sends a controlled untrusted `Origin` probe to verify whether the API reflects arbitrary origins or permits wildcard `*` access alongside credentials.
-3. **Phase 3 — SPA-Aware Operational Exposure Probing (`exposure.py`):** Probes high-risk endpoints (`/api-docs/`, `/swagger.json`, `/metrics`, `/ftp`, `/encryptionkeys`, `/support/logs`) while filtering out Single Page Application (SPA) HTML catch-all routes to eliminate false positives.
-4. **Phase 4 — Declarative Authorization Matrix (`auth_matrix.py`):** Executes requests defined in YAML (`examples/juice-shop-policy.yaml`) across declared roles and verifies expected `401`/`403` denials against actual HTTP status codes.
-5. **Phase 5 — Offline JWT Hygiene Linting (`jwt_audit.py`) & Reporting (`reporter.py`):** Parses Base64URL JWT segments offline to detect `alg=none`, missing `exp` claims, excessive token TTLs (`> 24h`), and sensitive claims (`password`, `secret`, `private_key`), then renders Rich terminal tables, JSON, and self-contained HTML reports.
+### Verify It Works
+
+```bash
+apiguard --version
+apiguard inspect-jwt "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+```
+
+<details>
+<summary><strong>Developer Setup & Standard <code>pip</code> / <code>venv</code> Installation</strong></summary>
+
+#### With `uv` (recommended for contributors)
+
+```bash
+git clone https://github.com/Noa-afk514/apiguard.git
+cd apiguard
+uv sync --all-extras
+uv run apiguard --help
+```
+
+#### With standard `python -m venv` + `pip`
+
+```bash
+git clone https://github.com/Noa-afk514/apiguard.git
+cd apiguard
+python -m venv .venv
+```
+
+Activate the virtual environment:
+* **Linux / macOS:** `source .venv/bin/activate`
+* **Windows (PowerShell):** `.venv\Scripts\Activate.ps1`
+* **Windows (CMD):** `.venv\Scripts\activate.bat`
+
+Install:
+```bash
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"   # use `python -m pip install .` for CLI-only
+```
+
+</details>
 
 ---
 
-## 4. Visual Demo & Screenshots (Verified on OWASP Juice Shop)
+## Usage & CLI Reference
 
-### Live Web & API Audit (`audit`)
+### 1. Audit an API Target
+
+```bash
+# Quick posture audit (headers, cookies, CORS, exposed paths)
+apiguard audit https://your-api.example.com
+
+# Full audit with RBAC/BOLA policy manifest, JSON/HTML reports, and CI gate
+apiguard audit http://127.0.0.1:3000 \
+  --policy examples/juice-shop-policy.yaml \
+  --json-out reports/audit.json \
+  --html-out reports/audit.html \
+  --fail-on High
+```
+
+*(On Windows PowerShell, replace `\` line continuations with backticks `` ` `` or run on a single line. Both `apiguard` and `python -m apiguard` work identically.)*
+
+### 2. Inspect a JWT Token Offline
+
+```bash
+apiguard inspect-jwt "<jwt-token>" --json-out reports/jwt-audit.json
+```
+
+### CLI Options & Exit Codes
+
+| Command / Flag | Description | Default |
+| :--- | :--- | :--- |
+| `apiguard audit <URL>` | Run posture, CORS, exposure, and optional policy/JWT checks | Required |
+| `--policy, -p <PATH>` | YAML authorization policy manifest for role/access checks | `None` |
+| `--jwt <TOKEN>` | Optional JWT string to lint offline alongside the HTTP audit | `None` |
+| `--json-out <PATH>` | Write machine-readable JSON audit report | `None` |
+| `--html-out <PATH>` | Write self-contained HTML audit report | `None` |
+| `--fail-on <SEVERITY>` | CI gate (`Critical`, `High`, `Medium`, `Low`, `Info`) | `None` |
+| `--timeout <SECONDS>` | HTTP request timeout | `10.0` |
+| `apiguard inspect-jwt <TOKEN>` | Standalone offline JWT structure & claim linter | Required |
+| `apiguard --version, -V` | Print installed version and exit | — |
+
+**Exit Codes:** `0` = audit completed (below `--fail-on` threshold) · `1` = finding met/exceeded `--fail-on` gate · `2` = target unreachable.
+
+---
+
+## Visual Output (Verified Against OWASP Juice Shop)
+
+### Live CLI Security Posture & Policy Audit
 
 ![ApiGuard Live CLI Audit](./docs/screenshots/cli-output.png)
 
-### Offline JWT Hygiene Linter (`inspect-jwt`)
+### Offline JWT Hygiene Linter
 
 ![ApiGuard Offline JWT Linter](./docs/screenshots/jwt-output.png)
 
-### Generated Self-Contained HTML Audit Report
+### Self-Contained HTML Audit Report
 
 ![ApiGuard HTML Audit Report](./docs/screenshots/html-report.png)
 
 ---
 
-## 5. Project Architecture
+## Architecture & 5-Phase Pipeline
 
-```text
-apiguard/
-├── .github/workflows/ci.yml        # Automated Ruff linting + pytest CI pipeline
-├── docs/screenshots/               # Live CLI, JWT linter & HTML report screenshots
-├── examples/juice-shop-policy.yaml # Declarative RBAC/BOLA policy manifest
-├── samples/                        # Verified JSON & HTML sample outputs
-├── src/apiguard/
-│   ├── cli.py                      # Typer CLI (`audit`, `inspect-jwt`)
-│   ├── models.py                   # Finding, Severity & AuditReport models
-│   ├── reporter.py                 # Rich console table, JSON & Jinja2 HTML reports
-│   └── checks/
-│       ├── headers.py              # Security headers, banners & Set-Cookie flags
-│       ├── cors.py                 # CORS policy checker
-│       ├── exposure.py             # Swagger, metrics & directory exposure checks
-│       ├── auth_matrix.py          # Declarative RBAC/BOLA policy verifier
-│       └── jwt_audit.py            # Offline JWT structure & claim linter
-└── tests/test_checks.py            # 8 automated unit tests (httpx.MockTransport)
+```mermaid
+flowchart LR
+    A["Target URL + Policy YAML"] --> B["Phase 1: Headers & Cookies"]
+    B --> C["Phase 2: CORS Origin Probe"]
+    C --> D["Phase 3: SPA-Aware Exposure"]
+    D --> E["Phase 4: RBAC / BOLA Matrix"]
+    E --> F["Phase 5: Offline JWT Linter"]
+    F --> G["Rich CLI + JSON + HTML + CI Gate"]
+```
+
+1. **Headers, Banners & Cookies ([`headers.py`](src/apiguard/checks/headers.py)):** Checks `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options` (with `CSP frame-ancestors` awareness to prevent false positives), `Referrer-Policy`, `Strict-Transport-Security`, leaky disclosure headers (`Server`, `X-Powered-By`, `X-AspNet-Version`, `X-Recruiting`), and `Set-Cookie` (`HttpOnly`, `Secure`, `SameSite`).
+2. **CORS Trust Boundary ([`cors.py`](src/apiguard/checks/cors.py)):** Probes with an untrusted `Origin: https://untrusted.example` header to detect arbitrary origin reflection and wildcard `*` policies combined with `Access-Control-Allow-Credentials: true`.
+3. **SPA-Aware Operational Exposure ([`exposure.py`](src/apiguard/checks/exposure.py)):** Probes `/api-docs/`, `/swagger.json`, `/metrics`, `/ftp`, `/encryptionkeys`, and `/support/logs` while filtering out Single Page Application HTML catch-all responses.
+4. **Declarative RBAC / BOLA Matrix ([`auth_matrix.py`](src/apiguard/checks/auth_matrix.py)):** Executes method/path/payload rules across configured roles (`bearer_token` or custom `headers`) and flags unexpected HTTP status codes.
+5. **Offline JWT Hygiene & Reporting ([`jwt_audit.py`](src/apiguard/checks/jwt_audit.py), [`reporter.py`](src/apiguard/reporter.py)):** Decodes compact JWS segments offline to flag `alg=none`, HMAC usage notes, missing `exp`, excessive TTLs (`> 24h`), and sensitive claims (`password`, `secret`, `ssn`, `credit_card`, `private_key`, etc.).
+
+---
+
+## Declarative RBAC / BOLA Policy Manifest
+
+Define expected access boundaries per role in YAML (see [`examples/juice-shop-policy.yaml`](examples/juice-shop-policy.yaml)):
+
+```yaml
+roles:
+  anonymous: {}
+  standard_user:
+    bearer_token: "<USER_JWT_TOKEN>"
+  service_client:
+    headers:
+      X-API-Key: "<SERVICE_KEY>"
+
+rules:
+  - method: GET
+    path: /rest/basket/1
+    role: anonymous
+    expected_statuses: [401, 403]
+    severity: High
+    cvss_score: 7.5
+    description: Unauthenticated access to customer basket endpoint
+
+  - method: DELETE
+    path: /api/admin/users/42
+    role: standard_user
+    expected_statuses: [403]
+    severity: Critical
+    cvss_score: 9.1
+    description: Standard user must not delete admin-managed accounts
 ```
 
 ---
 
-## 6. Installation, Usage & Verification
+## Rule Reference
 
-### Install
+<details>
+<summary><strong>View All Built-In Detection Rules (20+ Deterministic Checks)</strong></summary>
 
-```bash
-pip install -e ".[dev]"
+| Rule ID | Check | Default Severity | CVSS |
+| :--- | :--- | :--- | :--- |
+| `HDR-01` | Missing `Content-Security-Policy` header | Medium | 5.4 |
+| `HDR-02` | Missing `X-Content-Type-Options` header | Low | 3.7 |
+| `HDR-03` | Missing clickjacking protection (`X-Frame-Options` / `CSP frame-ancestors`) | Low | 3.7 |
+| `HDR-04` | Missing `Referrer-Policy` header | Info | 0.0 |
+| `HDR-05` | Missing `Strict-Transport-Security` (HSTS) header | Medium (HTTPS) / Low (HTTP) | 5.3 / 3.1 |
+| `HDR-06` | Information disclosure via `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-Recruiting` | Info | 0.0 |
+| `COOKIE-01` | `Set-Cookie` missing `HttpOnly`, `Secure` (HTTPS), or `SameSite` | Medium | 5.3 |
+| `CORS-01` | Arbitrary `Origin` reflected in `Access-Control-Allow-Origin` | High (with credentials) / Medium | 8.1 / 5.4 |
+| `CORS-02` | Permissive wildcard `Access-Control-Allow-Origin: *` | Medium (with credentials) / Low | 5.3 / 3.7 |
+| `EXP-01` | Publicly accessible Swagger UI (`/api-docs/`) | Low | 3.7 |
+| `EXP-02` | Publicly accessible OpenAPI JSON (`/swagger.json`) | Low | 3.7 |
+| `EXP-03` | Unauthenticated Prometheus metrics (`/metrics`) | Medium | 5.3 |
+| `EXP-04` | Unauthenticated sensitive file directory (`/ftp`) | High | 7.5 |
+| `EXP-05` | Unauthenticated encryption keys directory (`/encryptionkeys`) | High | 7.5 |
+| `EXP-06` | Unauthenticated application logs directory (`/support/logs`) | High | 7.5 |
+| `AUTHZ-xx` | Declarative role/endpoint authorization policy violation | Configurable (default `High`) | 7.5 |
+| `JWT-00` | Malformed or unparseable JWT structure | Low | 3.1 |
+| `JWT-01` | Insecure JWT algorithm (`alg=none` or missing) | Critical | 9.1 |
+| `JWT-02` | Symmetric HMAC JWT signing note (`HS*`) | Info | 0.0 |
+| `JWT-03` | Missing `exp` expiration claim | Medium | 5.3 |
+| `JWT-04` | Excessive token TTL (`> 24h`) | Low | 3.7 |
+| `JWT-05` | Sensitive claim embedded in JWT payload (`password`, `secret`, `ssn`, etc.) | Medium | 5.3 |
+
+</details>
+
+---
+
+## CI/CD Integration (GitHub Actions)
+
+Drop ApiGuard into a staging or PR smoke-test workflow to fail builds on `High`/`Critical` regressions and archive HTML/JSON evidence:
+
+```yaml
+name: API Security Gate
+
+on: [pull_request]
+
+jobs:
+  apiguard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Run ApiGuard Security & Policy Audit
+        run: |
+          uvx --from git+https://github.com/Noa-afk514/apiguard.git apiguard audit \
+            "${{ vars.STAGING_API_URL }}" \
+            --policy examples/juice-shop-policy.yaml \
+            --json-out reports/audit.json \
+            --html-out reports/audit.html \
+            --fail-on High
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: apiguard-report
+          path: reports/
 ```
 
-### Run an API Security & Authorization Policy Audit
+---
 
-```bash
-python -m apiguard audit http://127.0.0.1:3000 \
-  --policy examples/juice-shop-policy.yaml \
-  --json-out samples/juice-shop-audit.json \
-  --html-out samples/juice-shop-audit.html \
-  --fail-on High
+## Repository Layout
+
+```text
+apiguard/
+├── .github/workflows/ci.yml        # Automated Ruff lint + pytest CI pipeline
+├── docs/screenshots/               # Live CLI, JWT linter & HTML report screenshots
+├── examples/juice-shop-policy.yaml # Declarative RBAC/BOLA policy manifest
+├── samples/                        # Verified JSON & HTML sample outputs
+├── src/apiguard/
+│   ├── cli.py                      # Typer CLI (`audit`, `inspect-jwt`, `--version`)
+│   ├── models.py                   # Finding, Severity & AuditReport models
+│   ├── reporter.py                 # Rich console table, JSON & Jinja2 HTML reports
+│   └── checks/
+│       ├── headers.py              # Security headers, banners & Set-Cookie flags
+│       ├── cors.py                 # CORS trust-boundary checker
+│       ├── exposure.py             # SPA-aware Swagger, metrics & directory probes
+│       ├── auth_matrix.py          # Declarative RBAC/BOLA policy verifier
+│       └── jwt_audit.py            # Offline JWT structure & claim linter
+├── tests/test_checks.py            # Automated unit test suite (httpx.MockTransport)
+├── LICENSE                         # MIT License
+└── pyproject.toml                  # PEP 621 package metadata & tooling config
 ```
 
-### Inspect a JWT Token Offline
-
-```bash
-python -m apiguard inspect-jwt "<jwt-token>"
-```
-
-### Run Linting & Automated Unit Tests
+### Development Checks
 
 ```bash
 ruff check src tests
@@ -127,6 +308,8 @@ pytest -v
 
 ---
 
-## Disclaimer
+## Author & Disclaimer
 
-ApiGuard is designed strictly for **authorized security QA, CI/CD regression checks, and defensive configuration auditing** in environments you own or have explicit permission to test.
+Built by **Aditya Mundhe** — [LinkedIn](https://www.linkedin.com/in/aditya-mundhe-84b69b375) · [TryHackMe (Top 9%)](https://tryhackme.com/p/Novaonline74) · `mundheaditya083@gmail.com`
+
+> **Disclaimer:** ApiGuard is built strictly for **authorized security QA, CI/CD regression testing, and defensive configuration auditing** on systems you own or have explicit written permission to test.

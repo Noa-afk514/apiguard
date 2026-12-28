@@ -8,6 +8,7 @@ from typing import Annotated
 import httpx
 import typer
 
+from apiguard import __version__
 from apiguard.checks import (
     check_cors_policy,
     check_operational_exposure,
@@ -24,6 +25,29 @@ app = typer.Typer(
     help="Automated REST API Security Posture, Header, CORS, JWT & Authorization Policy Auditor.",
     no_args_is_help=True,
 )
+
+
+def _version_callback(value: bool) -> None:
+    """Print the installed ApiGuard version and exit."""
+    if value:
+        typer.echo(f"ApiGuard v{__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: Annotated[
+        bool | None,
+        typer.Option(
+            "--version",
+            "-V",
+            callback=_version_callback,
+            is_eager=True,
+            help="Show the ApiGuard version and exit.",
+        ),
+    ] = None,
+) -> None:
+    """ApiGuard CLI entrypoint."""
 
 
 def _should_fail(report: AuditReport, fail_on: Severity | None) -> bool:

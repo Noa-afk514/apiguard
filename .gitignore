@@ -7,4 +7,5 @@ build/
 .ruff_cache/
 .venv/
 venv/
+reports/
 *.log
