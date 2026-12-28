@@ -264,6 +264,44 @@ def run_auth_matrix_checks(
                         ),
                     )
                 )
+            elif response.status_code == 429 or 500 <= response.status_code <= 599:
+                findings.append(
+                    Finding(
+                        rule_id=f"AUTHZ-ERR-{idx:02d}",
+                        title=f"Authorization Check Incomplete (HTTP {response.status_code}): {description}",
+                        category="ExecutionError",
+                        severity=Severity.INFO,
+                        cvss_score=0.0,
+                        target=f"{method} {target}",
+                        evidence=(
+                            f"Role `{role_name}` received HTTP {response.status_code} "
+                            f"(rate-limited or server error); expected one of {expected}."
+                        ),
+                        remediation=(
+                            "Resolve server errors or rate limiting (HTTP 429/5xx) on the target "
+                            "before trusting authorization results."
+                        ),
+                    )
+                )
+            elif response.status_code == 404:
+                findings.append(
+                    Finding(
+                        rule_id=f"AUTHZ-WARN-{idx:02d}",
+                        title=f"Unexpected 404 Not Found During Authorization Check: {description}",
+                        category="Authorization Warning",
+                        severity=Severity.INFO,
+                        cvss_score=0.0,
+                        target=f"{method} {target}",
+                        evidence=(
+                            f"Role `{role_name}` received HTTP 404; expected one of {expected}. "
+                            "404 may indicate intentional object masking or a missing path/ID."
+                        ),
+                        remediation=(
+                            "Confirm the target resource exists via a positive control, or include "
+                            "404 in `expected_statuses` if the API intentionally hides unauthorized IDs."
+                        ),
+                    )
+                )
             else:
                 findings.append(
                     Finding(

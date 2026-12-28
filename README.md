@@ -258,6 +258,9 @@ rules:
 | `EXP-07` | Unauthenticated environment file exposed (`/.env`) | Critical | 9.1 |
 | `EXP-08` | Unauthenticated Spring Boot Actuator endpoint (`/actuator/health`) | Low | 3.7 |
 | `AUTHZ-xx` | Declarative role/endpoint authorization policy violation | Configurable (default `High`) | 7.5 |
+| `AUTHZ-WARN-xx` | Unexpected `404 Not Found` during authorization check (warning, not BOLA) | Info | 0.0 |
+| `AUTHZ-ERR-xx` | Unexpected `429`/`5xx` during authorization check (marks audit incomplete) | Info | 0.0 |
+| `CTRL-xx` | Failed positive control check (marks audit incomplete, exits `2`) | Info | 0.0 |
 | `JWT-00` | Malformed or unparseable JWT structure | Low | 3.1 |
 | `JWT-01` | Insecure JWT algorithm (`alg=none` or missing) | Critical | 9.1 |
 | `JWT-02` | Symmetric HMAC JWT signing note (`HS*`) | Info | 0.0 |
@@ -337,6 +340,17 @@ apiguard/
 ruff check src tests
 pytest -v
 ```
+
+---
+
+## Limitations
+
+ApiGuard is intentionally scoped as a lightweight `v0.1` shift-left CLI and currently has the following known boundaries:
+
+1. **Status-code assertions only (no response-body checks):** Policy rules and positive controls validate HTTP status codes without inspecting response bodies. An endpoint returning `200 OK` with `{"data": null}` for a nonexistent object is flagged as an authorization violation, and a positive control returning an HTML `200` login page passes the status check.
+2. **Basic CSP directive inspection:** `HDR-01` checks only `default-src` and `script-src` for `*`, `'unsafe-inline'`, and `'unsafe-eval'`. It does not audit permissive schemes in other directives (such as `default-src https: data:` or `img-src`), and flags `'unsafe-inline'` even when paired with a CSP `'nonce-...'` or `'strict-dynamic'`.
+3. **Static exposure paths (no OpenAPI import):** Operational exposure checks probe a fixed list of common endpoints (`/api-docs/`, `/docs`, `/swagger.json`, `/v2/swagger.json`, `/openapi.json`, `/v3/api-docs`, `/metrics`, `/.env`, `/actuator/health`, etc.) rather than parsing a live OpenAPI schema to enumerate custom routes.
+4. **Baseline severity weights:** Numeric scores in findings are baseline severity weights aligned with CVSS qualitative tiers rather than dynamically computed CVSS v3.1 vector strings.
 
 ---
 

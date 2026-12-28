@@ -73,8 +73,11 @@ class AuditReport:
         self.findings.extend(findings)
 
     def has_execution_errors(self) -> bool:
-        """Return True if any probe failed to execute or a positive control failed."""
-        return any(f.category in {"Connectivity", "ControlFailure"} for f in self.findings)
+        """Return True if any probe failed to execute, hit 429/5xx, or failed a positive control."""
+        return any(
+            f.category in {"Connectivity", "ControlFailure", "ExecutionError"}
+            for f in self.findings
+        )
 
     def sorted_findings(self) -> list[Finding]:
         """Return findings sorted from highest to lowest severity."""

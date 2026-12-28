@@ -512,6 +512,78 @@ def test_exposure_probe_error_marks_audit_incomplete_and_exits_2_with_findings(
     assert any(f["rule_id"] == "EXP-ERR" and f["category"] == "Connectivity" for f in parsed["findings"])
 
 
+def test_auth_matrix_404_is_warning_and_429_500_mark_incomplete_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/missing":
+            return httpx.Response(404)
+        if request.url.path == "/throttled":
+            return httpx.Response(429)
+        if request.url.path == "/crashed":
+            return httpx.Response(500)
+        return httpx.Response(
+            200,
+            headers={
+                "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+                "x-content-type-options": "nosniff",
+                "strict-transport-security": "max-age=31536000",
+                "referrer-policy": "no-referrer",
+            },
+        )
+
+    # 1) 404 produces Info warning AUTHZ-WARN-01 (not High BOLA)
+    policy_404 = {
+        "roles": {"anonymous": {}},
+        "rules": [{"method": "GET", "path": "/missing", "role": "anonymous", "expected_statuses": [401, 403], "severity": "High"}],
+    }
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        findings_404 = run_auth_matrix_checks(client, "https://api.example.com", policy_404)
+    assert len(findings_404) == 1
+    assert findings_404[0].rule_id == "AUTHZ-WARN-01"
+    assert findings_404[0].severity == Severity.INFO
+
+    # 2) 429 and 500 produce AUTHZ-ERR-* (ExecutionError) and CLI exits 2
+    policy_file = tmp_path / "err-policy.yaml"
+    policy_file.write_text(
+        "roles:\n  anonymous: {}\nrules:\n"
+        "  - method: GET\n    path: /missing\n    role: anonymous\n    expected_statuses: [401, 403]\n    severity: High\n"
+        "  - method: GET\n    path: /throttled\n    role: anonymous\n    expected_statuses: [401, 403]\n    severity: High\n"
+        "  - method: GET\n    path: /crashed\n    role: anonymous\n    expected_statuses: [401, 403]\n    severity: High\n",
+        encoding="utf-8",
+    )
+
+    real_client = httpx.Client
+
+    def patched_client(*args: object, **kwargs: object) -> httpx.Client:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("apiguard.cli.httpx.Client", patched_client)
+    json_out = tmp_path / "status-err.json"
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "https://api.example.com",
+            "--policy",
+            str(policy_file),
+            "--json-out",
+            str(json_out),
+            "--fail-on",
+            "High",
+        ],
+    )
+    assert result.exit_code == 2
+    parsed = json.loads(json_out.read_text(encoding="utf-8"))
+    assert parsed["summary"]["audit_incomplete"] is True
+    by_id = {f["rule_id"]: f for f in parsed["findings"]}
+    assert by_id["AUTHZ-WARN-01"]["severity"] == "Info"
+    assert by_id["AUTHZ-ERR-02"]["category"] == "ExecutionError"
+    assert by_id["AUTHZ-ERR-03"]["category"] == "ExecutionError"
+
+
 def test_cli_inspect_jwt_stdin_and_version_flag() -> None:
     future_exp = int(time.time()) + 3600
     token = ".".join([_b64json({"alg": "HS256"}), _b64json({"sub": "1", "iat": int(time.time()), "exp": future_exp}), "sig"])
