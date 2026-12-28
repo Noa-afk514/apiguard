@@ -610,6 +610,54 @@ def test_positive_control_defaults_to_200_and_rejects_non_2xx() -> None:
         )
 
 
+def test_429_5xx_on_exposure_cors_and_root_mark_audit_incomplete_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1) Exposure probe 429 -> EXP-ERR (ExecutionError)
+    def exp_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/metrics":
+            return httpx.Response(429)
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(exp_handler)) as client:
+        exp_findings = check_operational_exposure(client, "https://api.example.com")
+    assert any(f.rule_id == "EXP-ERR" and f.category == "ExecutionError" for f in exp_findings)
+
+    # 2) CORS probe 503 -> CORS-ERR (ExecutionError)
+    def cors_handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("origin") == "null":
+            return httpx.Response(503)
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(cors_handler)) as client:
+        cors_findings = check_cors_policy(client, "https://api.example.com")
+    assert any(f.rule_id == "CORS-ERR" and f.category == "ExecutionError" for f in cors_findings)
+
+    # 3) Root request 502 via CLI -> ROOT-ERR (ExecutionError) and exit code 2
+    def root_502_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/" and "origin" not in request.headers:
+            return httpx.Response(502)
+        return httpx.Response(404)
+
+    real_client = httpx.Client
+
+    def patched_client(*args: object, **kwargs: object) -> httpx.Client:
+        kwargs["transport"] = httpx.MockTransport(root_502_handler)
+        return real_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("apiguard.cli.httpx.Client", patched_client)
+    json_out = tmp_path / "root-502.json"
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["audit", "https://api.example.com/", "--json-out", str(json_out), "--fail-on", "High"],
+    )
+    assert result.exit_code == 2
+    parsed = json.loads(json_out.read_text(encoding="utf-8"))
+    assert parsed["summary"]["audit_incomplete"] is True
+    assert any(f["rule_id"] == "ROOT-ERR" and f["category"] == "ExecutionError" for f in parsed["findings"])
+
+
 def test_cli_inspect_jwt_stdin_and_version_flag() -> None:
     future_exp = int(time.time()) + 3600
     token = ".".join([_b64json({"alg": "HS256"}), _b64json({"sub": "1", "iat": int(time.time()), "exp": future_exp}), "sig"])

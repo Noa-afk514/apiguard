@@ -36,6 +36,11 @@ SEVERITY_ORDER: dict[Severity, int] = {
 }
 
 
+def is_incomplete_http_status(status_code: int) -> bool:
+    """Return True if an HTTP 429 or 5xx status prevented reliable evaluation."""
+    return status_code == 429 or 500 <= status_code <= 599
+
+
 @dataclass(slots=True)
 class Finding:
     """Represents a single verified security or configuration finding."""

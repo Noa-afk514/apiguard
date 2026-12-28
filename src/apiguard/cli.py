@@ -19,7 +19,13 @@ from apiguard.checks import (
     run_auth_matrix_checks,
 )
 from apiguard.checks.auth_matrix import load_policy_manifest
-from apiguard.models import SEVERITY_ORDER, AuditReport, Severity
+from apiguard.models import (
+    SEVERITY_ORDER,
+    AuditReport,
+    Finding,
+    Severity,
+    is_incomplete_http_status,
+)
 from apiguard.reporter import print_console_report, write_html_report, write_json_report
 
 app = typer.Typer(
@@ -140,6 +146,19 @@ def audit(
     with httpx.Client(timeout=timeout, follow_redirects=True) as client:
         try:
             root_resp = client.get(url)
+            if is_incomplete_http_status(root_resp.status_code):
+                report.add(
+                    Finding(
+                        rule_id="ROOT-ERR",
+                        title=f"Root Request Incomplete (HTTP {root_resp.status_code})",
+                        category="ExecutionError",
+                        severity=Severity.INFO,
+                        cvss_score=0.0,
+                        target=str(root_resp.url),
+                        evidence=f"GET {root_resp.url} returned HTTP {root_resp.status_code} (rate-limited or server error).",
+                        remediation="Ensure the target base URL responds without HTTP 429/5xx errors.",
+                    )
+                )
             report.extend(check_security_headers(root_resp))
         except httpx.HTTPError as exc:
             typer.echo(f"Error connecting to {url}: {exc}", err=True)
