@@ -18,6 +18,7 @@ ALLOWED_RULE_KEYS = {
     "method",
     "path",
     "role",
+    "type",
     "expected_statuses",
     "severity",
     "cvss_score",
@@ -25,6 +26,11 @@ ALLOWED_RULE_KEYS = {
     "json_body",
     "follow_redirects",
     "positive_control",
+}
+RULE_TYPE_CATEGORIES = {
+    "bola": "API1:2023 Broken Object Level Authorization",
+    "bfla": "API5:2023 Broken Function Level Authorization",
+    "auth": "API2:2023 Broken Authentication",
 }
 ALLOWED_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -172,6 +178,16 @@ def validate_policy_manifest(policy: dict[str, Any], *, resolve_env: bool = True
         if not (0.0 <= cvss <= 10.0):
             raise ValueError(f"Rule #{idx} 'cvss_score' must be between 0.0 and 10.0.")
 
+        rule_type_raw = rule.get("type", "auth")
+        if not isinstance(rule_type_raw, str):
+            raise TypeError(f"Rule #{idx} 'type' must be a string.")
+        rule_type = rule_type_raw.strip().lower()
+        if rule_type not in RULE_TYPE_CATEGORIES:
+            valid_types = sorted(RULE_TYPE_CATEGORIES)
+            raise ValueError(
+                f"Rule #{idx} has invalid type {rule_type_raw!r}; expected one of {valid_types}."
+            )
+
         raw_description = str(rule.get("description") or f"{role_name} access to {method} {resolved_path}")
         resolved_description = (
             _resolve_env_vars(raw_description, context=f"rules[{idx}].description")
@@ -184,6 +200,7 @@ def validate_policy_manifest(policy: dict[str, Any], *, resolve_env: bool = True
                 "method": method,
                 "path": resolved_path,
                 "role": role_name,
+                "type": rule_type,
                 "expected_statuses": expected,
                 "severity": severity,
                 "cvss_score": cvss,
@@ -292,6 +309,7 @@ def run_auth_matrix_checks(
         cvss: float = rule["cvss_score"]
         follow_redirects: bool = rule["follow_redirects"]
         positive_control: bool = rule["positive_control"]
+        category: str = RULE_TYPE_CATEGORIES[rule["type"]]
         json_body = rule["json_body"]
 
         target = urljoin(normalized_base, path.lstrip("/"))
@@ -401,7 +419,7 @@ def run_auth_matrix_checks(
                     Finding(
                         rule_id=f"AUTHZ-{idx:02d}",
                         title=f"Authorization Policy Violation: {description}",
-                        category="A01:2021 Broken Access Control / API1:2023 BOLA",
+                        category=category,
                         severity=severity,
                         cvss_score=cvss,
                         target=f"{method} {target}",

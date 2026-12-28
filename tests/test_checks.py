@@ -706,6 +706,36 @@ def test_rejects_rule_paths_with_scheme_or_host_and_blocks_cross_origin_redirect
     assert findings[0].category == "ExecutionError"
 
 
+def test_rule_type_bola_bfla_auth_sets_category_and_rejects_invalid() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    policy = {
+        "roles": {"anonymous": {}, "user_a": {"bearer_token": "tok-a"}},
+        "rules": [
+            {"method": "GET", "path": "/a", "role": "anonymous", "expected_statuses": [401]},
+            {"method": "GET", "path": "/b", "role": "user_a", "type": "bola", "expected_statuses": [403]},
+            {"method": "DELETE", "path": "/c", "role": "user_a", "type": "bfla", "expected_statuses": [403]},
+        ],
+    }
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        findings = run_auth_matrix_checks(client, "https://api.example.com", policy)
+
+    assert len(findings) == 3
+    assert findings[0].category == "API2:2023 Broken Authentication"
+    assert findings[1].category == "API1:2023 Broken Object Level Authorization"
+    assert findings[2].category == "API5:2023 Broken Function Level Authorization"
+
+    with pytest.raises(ValueError, match="type"):
+        validate_policy_manifest(
+            {
+                "roles": {"anonymous": {}},
+                "rules": [{"method": "GET", "path": "/x", "role": "anonymous", "type": "xss"}],
+            }
+        )
+
+
 def test_cli_inspect_jwt_stdin_and_version_flag() -> None:
     future_exp = int(time.time()) + 3600
     token = ".".join([_b64json({"alg": "HS256"}), _b64json({"sub": "1", "iat": int(time.time()), "exp": future_exp}), "sig"])

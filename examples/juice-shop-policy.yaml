@@ -1,7 +1,6 @@
 # Declarative Two-User RBAC & BOLA Authorization Policy for OWASP Juice Shop
-# Demonstrates unauthenticated checks, positive controls (each user reading
-# their own basket -> 200), and cross-tenant BOLA checks (each user reading
-# the other's basket -> expected 401/403).
+# Demonstrates unauthenticated checks (type: auth), positive controls (each user
+# reading their own basket -> 200), and cross-tenant BOLA checks (type: bola).
 #
 # Supply runtime tokens & basket IDs via environment variables:
 #   export USER_A_TOKEN="<jwt-for-user-a>"
@@ -20,6 +19,7 @@ rules:
   - method: GET
     path: /rest/basket/${BID_A}
     role: anonymous
+    type: auth
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 7.5
@@ -28,6 +28,7 @@ rules:
   - method: GET
     path: /api/Users
     role: anonymous
+    type: auth
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 7.5
@@ -36,6 +37,7 @@ rules:
   - method: GET
     path: /rest/order-history/orders
     role: anonymous
+    type: auth
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 7.5
@@ -44,20 +46,21 @@ rules:
   - method: GET
     path: /rest/basket/${BID_A}
     role: user_a
-    expected_statuses: [200]
+    type: bola
     positive_control: true
     description: "Positive control: User A can access own basket (/rest/basket/${BID_A})"
 
   - method: GET
     path: /rest/basket/${BID_B}
     role: user_b
-    expected_statuses: [200]
+    type: bola
     positive_control: true
     description: "Positive control: User B can access own basket (/rest/basket/${BID_B})"
 
   - method: GET
     path: /rest/basket/${BID_B}
     role: user_a
+    type: bola
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 8.1
@@ -66,6 +69,7 @@ rules:
   - method: GET
     path: /rest/basket/${BID_A}
     role: user_b
+    type: bola
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 8.1
