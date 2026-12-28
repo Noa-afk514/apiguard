@@ -141,9 +141,9 @@ apiguard inspect-jwt "<jwt-token>" --json-out reports/jwt-audit.json
 
 ---
 
-## Visual Output (Verified Against OWASP Juice Shop)
+## Visual Output (Live Audit on Swagger Petstore Sandbox)
 
-### Live CLI Security Posture & Policy Audit
+### Live HTTPS CLI Security Posture Audit (`https://petstore.swagger.io`)
 
 ![ApiGuard Live CLI Audit](./docs/screenshots/cli-output.png)
 
