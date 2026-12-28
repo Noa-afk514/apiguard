@@ -6,18 +6,19 @@ import os
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 import yaml
 
-from apiguard.models import Finding, Severity
+from apiguard.models import Finding, Severity, is_incomplete_http_status
 
 ALLOWED_TOP_KEYS = {"roles", "rules"}
 ALLOWED_RULE_KEYS = {
     "method",
     "path",
     "role",
+    "type",
     "expected_statuses",
     "severity",
     "cvss_score",
@@ -26,9 +27,37 @@ ALLOWED_RULE_KEYS = {
     "follow_redirects",
     "positive_control",
 }
+RULE_TYPE_CATEGORIES = {
+    "bola": "API1:2023 Broken Object Level Authorization",
+    "bfla": "API5:2023 Broken Function Level Authorization",
+    "auth": "API2:2023 Broken Authentication",
+}
 ALLOWED_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 ENV_VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+MAX_SAME_ORIGIN_REDIRECTS = 5
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """Return normalized (scheme, host, port) origin tuple for a URL."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    port = parts.port
+    if port is None:
+        port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    return (scheme, host, port)
+
+
+def _validate_relative_path(raw_path: str, idx: int) -> str:
+    """Reject paths containing a URL scheme, host/netloc, or protocol-relative prefix."""
+    parsed = urlsplit(raw_path)
+    if parsed.scheme or parsed.netloc or raw_path.startswith("//") or "\\" in raw_path:
+        raise ValueError(
+            f"Rule #{idx} path {raw_path!r} must be a relative path without scheme or host."
+        )
+    return raw_path
 
 
 def _resolve_env_vars(value: Any, *, context: str) -> Any:
@@ -105,10 +134,11 @@ def validate_policy_manifest(policy: dict[str, Any], *, resolve_env: bool = True
         path = rule.get("path")
         if not isinstance(path, str) or not path.strip():
             raise ValueError(f"Rule #{idx} must specify a non-empty 'path' string.")
-        resolved_path = (
+        resolved_path = _validate_relative_path(
             _resolve_env_vars(path.strip(), context=f"rules[{idx}].path")
             if resolve_env
-            else path.strip()
+            else path.strip(),
+            idx,
         )
 
         positive_control = rule.get("positive_control", False)
@@ -122,13 +152,18 @@ def validate_policy_manifest(policy: dict[str, Any], *, resolve_env: bool = True
                 f"defined roles: {sorted(validated_roles)}."
             )
 
-        expected_raw = rule.get("expected_statuses", [401, 403])
+        default_statuses = [200] if positive_control else [401, 403]
+        expected_raw = rule.get("expected_statuses", default_statuses)
         if not isinstance(expected_raw, list) or not expected_raw:
             raise ValueError(f"Rule #{idx} 'expected_statuses' must be a non-empty list of integers.")
         expected: list[int] = []
         for code in expected_raw:
             if isinstance(code, bool) or not isinstance(code, int) or not (100 <= code <= 599):
                 raise ValueError(f"Rule #{idx} has invalid HTTP status code {code!r}.")
+            if positive_control and not (200 <= code <= 299):
+                raise ValueError(
+                    f"Rule #{idx} positive_control requires 2xx expected_statuses, got {code}."
+                )
             expected.append(code)
 
         severity_raw = rule.get("severity", "High")
@@ -143,6 +178,16 @@ def validate_policy_manifest(policy: dict[str, Any], *, resolve_env: bool = True
         if not (0.0 <= cvss <= 10.0):
             raise ValueError(f"Rule #{idx} 'cvss_score' must be between 0.0 and 10.0.")
 
+        rule_type_raw = rule.get("type", "auth")
+        if not isinstance(rule_type_raw, str):
+            raise TypeError(f"Rule #{idx} 'type' must be a string.")
+        rule_type = rule_type_raw.strip().lower()
+        if rule_type not in RULE_TYPE_CATEGORIES:
+            valid_types = sorted(RULE_TYPE_CATEGORIES)
+            raise ValueError(
+                f"Rule #{idx} has invalid type {rule_type_raw!r}; expected one of {valid_types}."
+            )
+
         raw_description = str(rule.get("description") or f"{role_name} access to {method} {resolved_path}")
         resolved_description = (
             _resolve_env_vars(raw_description, context=f"rules[{idx}].description")
@@ -155,6 +200,7 @@ def validate_policy_manifest(policy: dict[str, Any], *, resolve_env: bool = True
                 "method": method,
                 "path": resolved_path,
                 "role": role_name,
+                "type": rule_type,
                 "expected_statuses": expected,
                 "severity": severity,
                 "cvss_score": cvss,
@@ -187,6 +233,54 @@ def _build_auth_headers(role_cfg: dict[str, Any]) -> dict[str, str]:
     return headers
 
 
+def _send_same_origin_request(
+    client: httpx.Client,
+    method: str,
+    target: str,
+    *,
+    base_origin: tuple[str, str, int | None],
+    headers: dict[str, str],
+    json_body: Any,
+    follow_redirects: bool,
+) -> httpx.Response:
+    """Send request without ever transmitting credentials outside base_origin."""
+    current_method = method
+    current_url = target
+    current_body = json_body
+
+    for _ in range(MAX_SAME_ORIGIN_REDIRECTS + 1):
+        if _origin(current_url) != base_origin:
+            raise ValueError(
+                f"Blocked request to {current_url}: origin differs from target origin."
+            )
+        response = client.request(
+            current_method,
+            current_url,
+            headers=headers,
+            json=current_body,
+            follow_redirects=False,
+        )
+        if not follow_redirects or response.status_code not in REDIRECT_STATUSES:
+            return response
+
+        location = response.headers.get("location")
+        if not location:
+            return response
+
+        next_url = urljoin(str(response.url), location)
+        if _origin(next_url) != base_origin:
+            raise ValueError(
+                f"Blocked cross-origin redirect to {next_url} to protect role credentials."
+            )
+
+        if response.status_code in {301, 302, 303} and current_method not in {"GET", "HEAD"}:
+            current_method = "GET"
+            current_body = None
+        current_url = next_url
+
+    raise ValueError(f"Exceeded maximum same-origin redirects ({MAX_SAME_ORIGIN_REDIRECTS}).")
+
+
 def run_auth_matrix_checks(
     client: httpx.Client,
     base_url: str,
@@ -200,6 +294,7 @@ def run_auth_matrix_checks(
     roles: dict[str, dict[str, Any]] = validated["roles"]
     rules: list[dict[str, Any]] = validated["rules"]
     normalized_base = base_url.rstrip("/") + "/"
+    base_origin = _origin(normalized_base)
 
     for idx, rule in enumerate(rules, start=1):
         method: str = rule["method"]
@@ -214,19 +309,36 @@ def run_auth_matrix_checks(
         cvss: float = rule["cvss_score"]
         follow_redirects: bool = rule["follow_redirects"]
         positive_control: bool = rule["positive_control"]
+        category: str = RULE_TYPE_CATEGORIES[rule["type"]]
         json_body = rule["json_body"]
 
         target = urljoin(normalized_base, path.lstrip("/"))
         headers = _build_auth_headers(roles[role_name])
 
         try:
-            response = client.request(
+            response = _send_same_origin_request(
+                client,
                 method,
                 target,
+                base_origin=base_origin,
                 headers=headers,
-                json=json_body,
+                json_body=json_body,
                 follow_redirects=follow_redirects,
             )
+        except ValueError as exc:
+            findings.append(
+                Finding(
+                    rule_id=f"CTRL-{idx:02d}" if positive_control else f"AUTHZ-ERR-{idx:02d}",
+                    title=f"Cross-Origin Request Blocked: {description}",
+                    category="ExecutionError",
+                    severity=Severity.INFO,
+                    cvss_score=0.0,
+                    target=f"{method} {target}",
+                    evidence=str(exc),
+                    remediation="Ensure authorization rules and redirects stay within the target origin.",
+                )
+            )
+            continue
         except httpx.HTTPError as exc:
             findings.append(
                 Finding(
@@ -264,7 +376,7 @@ def run_auth_matrix_checks(
                         ),
                     )
                 )
-            elif response.status_code == 429 or 500 <= response.status_code <= 599:
+            elif is_incomplete_http_status(response.status_code):
                 findings.append(
                     Finding(
                         rule_id=f"AUTHZ-ERR-{idx:02d}",
@@ -280,6 +392,28 @@ def run_auth_matrix_checks(
                         remediation=(
                             "Resolve server errors or rate limiting (HTTP 429/5xx) on the target "
                             "before trusting authorization results."
+                        ),
+                    )
+                )
+            elif 300 <= response.status_code <= 399:
+                findings.append(
+                    Finding(
+                        rule_id=f"AUTHZ-WARN-{idx:02d}",
+                        title=(
+                            f"Unexpected Redirect (HTTP {response.status_code}) "
+                            f"During Authorization Check: {description}"
+                        ),
+                        category="RedirectWarning",
+                        severity=Severity.INFO,
+                        cvss_score=0.0,
+                        target=f"{method} {target}",
+                        evidence=(
+                            f"Role `{role_name}` received HTTP {response.status_code}{redirect_note}; "
+                            f"expected one of {expected}. Unexpected redirects leave access unverified."
+                        ),
+                        remediation=(
+                            "Verify the redirect target (e.g., login page) and list the redirect "
+                            "status in `expected_statuses` or enable `follow_redirects: true`."
                         ),
                     )
                 )
@@ -307,7 +441,7 @@ def run_auth_matrix_checks(
                     Finding(
                         rule_id=f"AUTHZ-{idx:02d}",
                         title=f"Authorization Policy Violation: {description}",
-                        category="A01:2021 Broken Access Control / API1:2023 BOLA",
+                        category=category,
                         severity=severity,
                         cvss_score=cvss,
                         target=f"{method} {target}",

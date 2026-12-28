@@ -584,6 +584,221 @@ def test_auth_matrix_404_is_warning_and_429_500_mark_incomplete_exit_2(
     assert by_id["AUTHZ-ERR-03"]["category"] == "ExecutionError"
 
 
+def test_positive_control_defaults_to_200_and_rejects_non_2xx() -> None:
+    parsed = validate_policy_manifest(
+        {
+            "roles": {"user_a": {"bearer_token": "tok-a"}},
+            "rules": [{"method": "GET", "path": "/rest/basket/1", "role": "user_a", "positive_control": True}],
+        }
+    )
+    assert parsed["rules"][0]["expected_statuses"] == [200]
+
+    with pytest.raises(ValueError, match="2xx"):
+        validate_policy_manifest(
+            {
+                "roles": {"user_a": {"bearer_token": "tok-a"}},
+                "rules": [
+                    {
+                        "method": "GET",
+                        "path": "/rest/basket/1",
+                        "role": "user_a",
+                        "positive_control": True,
+                        "expected_statuses": [403],
+                    }
+                ],
+            }
+        )
+
+
+def test_429_5xx_on_exposure_cors_and_root_mark_audit_incomplete_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1) Exposure probe 429 -> EXP-ERR (ExecutionError)
+    def exp_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/metrics":
+            return httpx.Response(429)
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(exp_handler)) as client:
+        exp_findings = check_operational_exposure(client, "https://api.example.com")
+    assert any(f.rule_id == "EXP-ERR" and f.category == "ExecutionError" for f in exp_findings)
+
+    # 2) CORS probe 503 -> CORS-ERR (ExecutionError)
+    def cors_handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("origin") == "null":
+            return httpx.Response(503)
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(cors_handler)) as client:
+        cors_findings = check_cors_policy(client, "https://api.example.com")
+    assert any(f.rule_id == "CORS-ERR" and f.category == "ExecutionError" for f in cors_findings)
+
+    # 3) Root request 502 via CLI -> ROOT-ERR (ExecutionError) and exit code 2
+    def root_502_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/" and "origin" not in request.headers:
+            return httpx.Response(502)
+        return httpx.Response(404)
+
+    real_client = httpx.Client
+
+    def patched_client(*args: object, **kwargs: object) -> httpx.Client:
+        kwargs["transport"] = httpx.MockTransport(root_502_handler)
+        return real_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("apiguard.cli.httpx.Client", patched_client)
+    json_out = tmp_path / "root-502.json"
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["audit", "https://api.example.com/", "--json-out", str(json_out), "--fail-on", "High"],
+    )
+    assert result.exit_code == 2
+    parsed = json.loads(json_out.read_text(encoding="utf-8"))
+    assert parsed["summary"]["audit_incomplete"] is True
+    assert any(f["rule_id"] == "ROOT-ERR" and f["category"] == "ExecutionError" for f in parsed["findings"])
+
+
+def test_rejects_rule_paths_with_scheme_or_host_and_blocks_cross_origin_redirect_credentials() -> None:
+    for bad_path in (
+        "https://evil.example/steal",
+        "http://api.example.com/private",
+        "//evil.example/steal",
+    ):
+        with pytest.raises(ValueError, match="relative path"):
+            validate_policy_manifest(
+                {
+                    "roles": {"anonymous": {}},
+                    "rules": [{"method": "GET", "path": bad_path, "role": "anonymous"}],
+                }
+            )
+
+    seen_hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append(request.url.host)
+        if request.url.host == "api.example.com" and request.url.path == "/bounce":
+            return httpx.Response(302, headers={"location": "https://evil.example/leak"})
+        return httpx.Response(200)
+
+    policy = {
+        "roles": {
+            "user_a": {
+                "bearer_token": "super-secret-jwt",
+                "headers": {"X-API-Key": "super-secret-key"},
+            }
+        },
+        "rules": [
+            {
+                "method": "GET",
+                "path": "/bounce",
+                "role": "user_a",
+                "expected_statuses": [200],
+                "follow_redirects": True,
+            }
+        ],
+    }
+
+    with httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        findings = run_auth_matrix_checks(client, "https://api.example.com", policy)
+
+    assert "evil.example" not in seen_hosts
+    assert len(findings) == 1
+    assert findings[0].category == "ExecutionError"
+
+
+def test_rule_type_bola_bfla_auth_sets_category_and_rejects_invalid() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    policy = {
+        "roles": {"anonymous": {}, "user_a": {"bearer_token": "tok-a"}},
+        "rules": [
+            {"method": "GET", "path": "/a", "role": "anonymous", "expected_statuses": [401]},
+            {"method": "GET", "path": "/b", "role": "user_a", "type": "bola", "expected_statuses": [403]},
+            {"method": "DELETE", "path": "/c", "role": "user_a", "type": "bfla", "expected_statuses": [403]},
+        ],
+    }
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        findings = run_auth_matrix_checks(client, "https://api.example.com", policy)
+
+    assert len(findings) == 3
+    assert findings[0].category == "API2:2023 Broken Authentication"
+    assert findings[1].category == "API1:2023 Broken Object Level Authorization"
+    assert findings[2].category == "API5:2023 Broken Function Level Authorization"
+
+    with pytest.raises(ValueError, match="type"):
+        validate_policy_manifest(
+            {
+                "roles": {"anonymous": {}},
+                "rules": [{"method": "GET", "path": "/x", "role": "anonymous", "type": "xss"}],
+            }
+        )
+
+
+def test_unexpected_3xx_is_warning_and_incomplete_while_expected_3xx_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path in {"/private", "/expected-redir"}:
+            return httpx.Response(302, headers={"location": "/login"})
+        if request.url.path == "/":
+            return httpx.Response(
+                200,
+                headers={
+                    "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+                    "x-content-type-options": "nosniff",
+                    "strict-transport-security": "max-age=31536000",
+                    "referrer-policy": "no-referrer",
+                },
+            )
+        return httpx.Response(404)
+
+    policy_pass = {
+        "roles": {"anonymous": {}},
+        "rules": [{"method": "GET", "path": "/expected-redir", "role": "anonymous", "expected_statuses": [302, 401, 403]}],
+    }
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert run_auth_matrix_checks(client, "https://api.example.com", policy_pass) == []
+
+    policy_file = tmp_path / "redir-warn.yaml"
+    policy_file.write_text(
+        "roles:\n  anonymous: {}\nrules:\n"
+        "  - method: GET\n    path: /private\n    role: anonymous\n"
+        "    expected_statuses: [401, 403]\n    severity: High\n",
+        encoding="utf-8",
+    )
+
+    real_client = httpx.Client
+
+    def patched_client(*args: object, **kwargs: object) -> httpx.Client:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("apiguard.cli.httpx.Client", patched_client)
+    json_out = tmp_path / "redir-warn.json"
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "https://api.example.com",
+            "--policy",
+            str(policy_file),
+            "--json-out",
+            str(json_out),
+            "--fail-on",
+            "High",
+        ],
+    )
+    assert result.exit_code == 2
+    parsed = json.loads(json_out.read_text(encoding="utf-8"))
+    assert parsed["summary"]["audit_incomplete"] is True
+    assert parsed["summary"]["by_severity"]["High"] == 0
+    assert parsed["findings"][0]["rule_id"] == "AUTHZ-WARN-01"
+    assert parsed["findings"][0]["severity"] == "Info"
+
+
 def test_cli_inspect_jwt_stdin_and_version_flag() -> None:
     future_exp = int(time.time()) + 3600
     token = ".".join([_b64json({"alg": "HS256"}), _b64json({"sub": "1", "iat": int(time.time()), "exp": future_exp}), "sig"])

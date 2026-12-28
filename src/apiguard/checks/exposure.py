@@ -6,7 +6,7 @@ from urllib.parse import urljoin
 
 import httpx
 
-from apiguard.models import Finding, Severity
+from apiguard.models import Finding, Severity, is_incomplete_http_status
 
 EXPOSED_PATHS: list[tuple[str, str, str, Severity, float, str]] = [
     (
@@ -158,6 +158,20 @@ def check_operational_exposure(client: httpx.Client, base_url: str) -> list[Find
             )
             continue
 
+        if is_incomplete_http_status(response.status_code):
+            findings.append(
+                Finding(
+                    rule_id="EXP-ERR",
+                    title=f"Exposure Probe Incomplete (HTTP {response.status_code}) ({path})",
+                    category="ExecutionError",
+                    severity=Severity.INFO,
+                    cvss_score=0.0,
+                    target=target,
+                    evidence=f"GET {target} returned HTTP {response.status_code} (rate-limited or server error).",
+                    remediation="Resolve rate limiting or server errors (HTTP 429/5xx) and re-run the exposure scan.",
+                )
+            )
+            continue
         if response.status_code != 200:
             continue
         if _looks_like_spa_fallback(response, path):

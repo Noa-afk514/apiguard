@@ -1,6 +1,6 @@
 {
   "target_url": "http://127.0.0.1:3000",
-  "generated_at": "2026-12-28T05:56:33.461173+00:00",
+  "generated_at": "2026-12-28T06:32:07.994732+00:00",
   "summary": {
     "total": 12,
     "audit_incomplete": false,
@@ -17,7 +17,7 @@
     {
       "rule_id": "AUTHZ-06",
       "title": "Authorization Policy Violation: Cross-user BOLA: User A must not read User B's basket (/rest/basket/7)",
-      "category": "A01:2021 Broken Access Control / API1:2023 BOLA",
+      "category": "API1:2023 Broken Object Level Authorization",
       "severity": "High",
       "cvss_score": 8.1,
       "target": "GET http://127.0.0.1:3000/rest/basket/7",
@@ -27,7 +27,7 @@
     {
       "rule_id": "AUTHZ-07",
       "title": "Authorization Policy Violation: Cross-user BOLA: User B must not read User A's basket (/rest/basket/6)",
-      "category": "A01:2021 Broken Access Control / API1:2023 BOLA",
+      "category": "API1:2023 Broken Object Level Authorization",
       "severity": "High",
       "cvss_score": 8.1,
       "target": "GET http://127.0.0.1:3000/rest/basket/6",
@@ -81,7 +81,7 @@
       "severity": "Medium",
       "cvss_score": 5.3,
       "target": "http://127.0.0.1:3000/metrics",
-      "evidence": "GET http://127.0.0.1:3000/metrics returned HTTP 200 (text/plain; version=0.0.4; charset=utf-8, 13859 bytes).",
+      "evidence": "GET http://127.0.0.1:3000/metrics returned HTTP 200 (text/plain; version=0.0.4; charset=utf-8, 13849 bytes).",
       "remediation": "Bind `/metrics` to an internal management interface or enforce authentication/IP allowlisting."
     },
     {

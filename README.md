@@ -150,7 +150,7 @@ printf '%s' "<jwt-token>" | apiguard inspect-jwt - --json-out reports/jwt-audit.
 | `apiguard inspect-jwt <TOKEN>` | Standalone offline JWT linter (pass `-` to read from `stdin`) | Required |
 | `apiguard --version, -V` | Print installed version and exit | — |
 
-**Exit Codes:** `0` = audit completed (below `--fail-on` threshold) · `1` = finding met/exceeded `--fail-on` gate · `2` = target unreachable, invalid policy schema, or connectivity error when `--fail-on` is set.
+**Exit Codes:** `0` = audit completed (below `--fail-on` threshold) · `1` = finding met/exceeded `--fail-on` gate · `2` = audit failed or incomplete (target unreachable, invalid policy schema, failed `positive_control`, unexpected `3xx` on a rule, or HTTP `429`/`5xx`/connectivity error on root, CORS, exposure, or rule requests — including servers returning `500` on unknown paths even without a policy; `404` on an exposure probe does not mark the audit incomplete).
 
 ---
 
@@ -182,17 +182,21 @@ flowchart LR
     F --> G["Rich CLI + JSON + HTML + CI Gate"]
 ```
 
-1. **Headers, Banners & Cookies ([`headers.py`](src/apiguard/checks/headers.py)):** Validates `Content-Security-Policy` (flagging `*`, `'unsafe-inline'`, `'unsafe-eval'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options` (`DENY`/`SAMEORIGIN` with non-wildcard `CSP frame-ancestors` awareness), `Referrer-Policy`, `Strict-Transport-Security` (`max-age >= 15768000`), leaky disclosure headers (`Server`, `X-Powered-By`, `X-AspNet-Version`, `X-Recruiting`), and parsed `Set-Cookie` attributes (`HttpOnly`, `Secure`, `SameSite`).
-2. **CORS Trust Boundary ([`cors.py`](src/apiguard/checks/cors.py)):** Probes with `Origin: https://untrusted.example` and `Origin: null` to detect arbitrary/`null` origin reflection and wildcard `*` policies.
-3. **SPA-Aware Operational Exposure ([`exposure.py`](src/apiguard/checks/exposure.py)):** Probes `/api-docs/`, `/docs`, `/swagger.json`, `/v2/swagger.json`, `/openapi.json`, `/v3/api-docs`, `/metrics`, `/ftp`, `/encryptionkeys`, `/support/logs`, `/.env`, and `/actuator/health` while filtering out Single Page App HTML catch-all responses.
-4. **Declarative RBAC / BOLA Matrix ([`auth_matrix.py`](src/apiguard/checks/auth_matrix.py)):** Validates policy schema strictly, interpolates `${ENV_VAR}` secrets, executes requests with `follow_redirects=False` by default (preventing `302 -> /login -> 200` false positives), and flags unexpected HTTP status codes.
+1. **Headers, Banners & Cookies ([`headers.py`](src/apiguard/checks/headers.py)):** Validates `Content-Security-Policy` (flagging `*`, `'unsafe-inline'`, `'unsafe-eval'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options` (`DENY`/`SAMEORIGIN` with non-wildcard `CSP frame-ancestors` awareness), `Referrer-Policy`, `Strict-Transport-Security` (`max-age >= 15768000`), leaky disclosure headers (`Server`, `X-Powered-By`, `X-AspNet-Version`, `X-Recruiting`), and parsed `Set-Cookie` attributes (`HttpOnly`, `Secure`, `SameSite`). HTTP `429`/`5xx` on the root request records `ROOT-ERR` and marks the audit incomplete (`exit 2`).
+2. **CORS Trust Boundary ([`cors.py`](src/apiguard/checks/cors.py)):** Probes with `Origin: https://untrusted.example` and `Origin: null` to detect arbitrary/`null` origin reflection and wildcard `*` policies. HTTP `429`/`5xx` or connectivity errors record `CORS-ERR` and mark the audit incomplete (`exit 2`).
+3. **SPA-Aware Operational Exposure ([`exposure.py`](src/apiguard/checks/exposure.py)):** Probes `/api-docs/`, `/docs`, `/swagger.json`, `/v2/swagger.json`, `/openapi.json`, `/v3/api-docs`, `/metrics`, `/ftp`, `/encryptionkeys`, `/support/logs`, `/.env`, and `/actuator/health` while filtering out Single Page App HTML catch-all responses. HTTP `429`/`5xx` or connectivity errors record `EXP-ERR` and mark the audit incomplete (`exit 2`) — including servers returning `500` for unknown paths even without a policy — whereas `404` does not.
+4. **Declarative RBAC / BOLA Matrix ([`auth_matrix.py`](src/apiguard/checks/auth_matrix.py)):** Validates policy schema strictly (requiring relative `path` values without scheme/host, supporting `type: bola | bfla | auth` defaulting to `auth`, and defaulting `positive_control` rules to `[200]` while rejecting non-`2xx` expected statuses), interpolates `${ENV_VAR}` secrets, executes requests with `follow_redirects=False` by default and blocks any cross-origin redirect to protect role credentials, treats unexpected `3xx` as `RedirectWarning` (incomplete, `exit 2`) while passing listed `3xx` statuses, treats `429`/`5xx` as `ExecutionError` (incomplete, `exit 2`), and emits an `Info` warning on unexpected `404` (while failing `positive_control` rules as `ControlFailure`, `exit 2`).
 5. **Offline JWT Hygiene & Reporting ([`jwt_audit.py`](src/apiguard/checks/jwt_audit.py), [`reporter.py`](src/apiguard/reporter.py)):** Decodes compact JWS segments offline to flag `alg=none`, HMAC usage notes, missing/invalid/expired `exp`, excessive TTLs (`> 24h` with or without `iat`), and sensitive claims (`password`, `secret`, `ssn`, `credit_card`, `private_key`, etc.).
 
 ---
 
 ## Declarative RBAC / BOLA Policy Manifest
 
-Define expected access boundaries per role in YAML using `${ENV_VAR}` placeholders so secrets are never committed (see [`examples/juice-shop-policy.yaml`](examples/juice-shop-policy.yaml)):
+Define expected access boundaries per role in YAML using `${ENV_VAR}` placeholders so secrets are never committed (see [`examples/juice-shop-policy.yaml`](examples/juice-shop-policy.yaml)).
+
+* **Rule `path`:** Must be a relative path (schemes, hosts, `//` prefixes, and backslashes are rejected; role credentials are never sent off-origin).
+* **Rule `type`:** `bola` (`API1:2023`), `bfla` (`API5:2023`), or `auth` (`API2:2023`, default).
+* **`positive_control: true`:** Defaults `expected_statuses` to `[200]` and rejects non-`2xx` values; a failed positive control exits `2` (`ControlFailure`) rather than reporting a BOLA finding.
 
 ```yaml
 roles:
@@ -209,13 +213,14 @@ rules:
   - method: GET
     path: /rest/basket/${BID_A}
     role: user_a
-    expected_statuses: [200]
+    type: bola
     positive_control: true
     description: "Positive control: User A can read own basket"
 
   - method: GET
     path: /rest/basket/${BID_B}
     role: user_a
+    type: bola
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 8.1
@@ -224,6 +229,7 @@ rules:
   - method: DELETE
     path: /api/admin/users/42
     role: user_a
+    type: bfla
     expected_statuses: [403]
     severity: Critical
     cvss_score: 9.1
@@ -257,10 +263,13 @@ rules:
 | `EXP-06` | Unauthenticated application logs directory (`/support/logs`) | High | 7.5 |
 | `EXP-07` | Unauthenticated environment file exposed (`/.env`) | Critical | 9.1 |
 | `EXP-08` | Unauthenticated Spring Boot Actuator endpoint (`/actuator/health`) | Low | 3.7 |
-| `AUTHZ-xx` | Declarative role/endpoint authorization policy violation | Configurable (default `High`) | 7.5 |
-| `AUTHZ-WARN-xx` | Unexpected `404 Not Found` during authorization check (warning, not BOLA) | Info | 0.0 |
-| `AUTHZ-ERR-xx` | Unexpected `429`/`5xx` during authorization check (marks audit incomplete) | Info | 0.0 |
-| `CTRL-xx` | Failed positive control check (marks audit incomplete, exits `2`) | Info | 0.0 |
+| `ROOT-ERR` | Root request failed or returned `429`/`5xx` (marks audit incomplete, exits `2`) | Info | 0.0 |
+| `CORS-ERR` | CORS probe failed or returned `429`/`5xx` (marks audit incomplete, exits `2`) | Info | 0.0 |
+| `EXP-ERR` | Exposure probe failed or returned `429`/`5xx` (marks audit incomplete, exits `2`) | Info | 0.0 |
+| `AUTHZ-xx` | Declarative role/endpoint authorization policy violation (`type`: `bola`, `bfla`, or `auth`) | Configurable (default `High`) | 7.5 |
+| `AUTHZ-WARN-xx` | Unexpected `404 Not Found` (warning) or unexpected `3xx` redirect (`RedirectWarning`, exits `2`) | Info | 0.0 |
+| `AUTHZ-ERR-xx` | Unexpected `429`/`5xx`, blocked cross-origin redirect, or connectivity error (exits `2`) | Info | 0.0 |
+| `CTRL-xx` | Failed positive control check (`positive_control: true`, marks audit incomplete, exits `2`) | Info | 0.0 |
 | `JWT-00` | Malformed or unparseable JWT structure | Low | 3.1 |
 | `JWT-01` | Insecure JWT algorithm (`alg=none` or missing) | Critical | 9.1 |
 | `JWT-02` | Symmetric HMAC JWT signing note (`HS*`) | Info | 0.0 |
@@ -347,9 +356,9 @@ pytest -v
 
 ApiGuard is intentionally scoped as a lightweight `v0.1` shift-left CLI and currently has the following known boundaries:
 
-1. **Status-code assertions only (no response-body checks):** Policy rules and positive controls validate HTTP status codes without inspecting response bodies. An endpoint returning `200 OK` with `{"data": null}` for a nonexistent object is flagged as an authorization violation, and a positive control returning an HTML `200` login page passes the status check.
+1. **Status-code assertions only (no response-body checks):** Policy rules and positive controls (`positive_control: true`, defaulting to `[200]` and requiring `2xx` expected statuses) validate HTTP status codes without inspecting response bodies. An endpoint returning `200 OK` with `{"data": null}` for a nonexistent object is flagged as an authorization violation, and a positive control returning an HTML `200` login page passes the status check.
 2. **Basic CSP directive inspection:** `HDR-01` checks only `default-src` and `script-src` for `*`, `'unsafe-inline'`, and `'unsafe-eval'`. It does not audit permissive schemes in other directives (such as `default-src https: data:` or `img-src`), and flags `'unsafe-inline'` even when paired with a CSP `'nonce-...'` or `'strict-dynamic'`.
-3. **Static exposure paths (no OpenAPI import):** Operational exposure checks probe a fixed list of common endpoints (`/api-docs/`, `/docs`, `/swagger.json`, `/v2/swagger.json`, `/openapi.json`, `/v3/api-docs`, `/metrics`, `/.env`, `/actuator/health`, etc.) rather than parsing a live OpenAPI schema to enumerate custom routes.
+3. **Static exposure paths (no OpenAPI import) and `500` sensitivity:** Operational exposure checks probe a fixed list of common endpoints (`/api-docs/`, `/docs`, `/swagger.json`, `/v2/swagger.json`, `/openapi.json`, `/v3/api-docs`, `/metrics`, `/.env`, `/actuator/health`, etc.) rather than parsing a live OpenAPI schema. Because `429`/`5xx` on root, CORS, exposure, or rule requests marks the audit incomplete (`exit 2`), servers returning `500` for unknown probe paths will cause `EXP-ERR` and exit `2` even when no `--policy` is used (whereas `404` on exposure probes does not).
 4. **Baseline severity weights:** Numeric scores in findings are baseline severity weights aligned with CVSS qualitative tiers rather than dynamically computed CVSS v3.1 vector strings.
 
 ---

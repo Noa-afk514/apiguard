@@ -8,6 +8,7 @@ rules:
   - method: GET
     path: /rest/basket/1
     role: anonymous
+    type: auth
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 7.5
@@ -16,6 +17,7 @@ rules:
   - method: GET
     path: /api/Users
     role: anonymous
+    type: auth
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 7.5
@@ -24,6 +26,7 @@ rules:
   - method: GET
     path: /api/Complaints
     role: anonymous
+    type: auth
     expected_statuses: [401, 403]
     severity: Medium
     cvss_score: 5.3
