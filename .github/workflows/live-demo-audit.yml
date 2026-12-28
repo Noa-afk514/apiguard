@@ -1,8 +1,13 @@
-name: Live Demo Audit (OWASP Juice Shop)
+name: Live Demo Audit (OWASP Juice Shop or Custom URL)
 
 on:
   workflow_dispatch:
     inputs:
+      target_url:
+        description: "Optional target URL to audit (leave blank to spin up an ephemeral OWASP Juice Shop container)"
+        required: false
+        default: ""
+        type: string
       fail_on_findings:
         description: "Fail the workflow step when High/Critical findings are detected"
         required: false
@@ -12,11 +17,6 @@ on:
 jobs:
   live-security-audit:
     runs-on: ubuntu-latest
-    services:
-      juice-shop:
-        image: bkimminich/juice-shop:latest
-        ports:
-          - 3000:3000
 
     steps:
       - name: Checkout repository
@@ -32,8 +32,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install .
 
-      - name: Wait for OWASP Juice Shop container
+      - name: Start ephemeral OWASP Juice Shop container (when target_url is blank)
+        if: inputs.target_url == ''
         run: |
+          docker run -d --rm --name juice-shop -p 3000:3000 bkimminich/juice-shop:latest
           python - <<'EOF'
           import time
           import urllib.request
@@ -52,13 +54,22 @@ jobs:
 
       - name: Run ApiGuard Security & Policy Audit
         id: audit
+        env:
+          INPUT_TARGET_URL: ${{ inputs.target_url }}
         run: |
           set +e
-          apiguard audit http://127.0.0.1:3000 \
-            --policy examples/juice-shop-policy.yaml \
-            --json-out reports/juice-shop-audit.json \
-            --html-out reports/juice-shop-audit.html \
-            --fail-on High
+          if [ -n "$INPUT_TARGET_URL" ]; then
+            apiguard audit "$INPUT_TARGET_URL" \
+              --json-out reports/audit.json \
+              --html-out reports/audit.html \
+              --fail-on High
+          else
+            apiguard audit http://127.0.0.1:3000 \
+              --policy examples/juice-shop-policy.yaml \
+              --json-out reports/audit.json \
+              --html-out reports/audit.html \
+              --fail-on High
+          fi
           status=$?
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
           echo "ApiGuard exited with code $status (1 = CI severity gate triggered)"
@@ -80,7 +91,7 @@ jobs:
           import os
           from pathlib import Path
 
-          report_path = Path("reports/juice-shop-audit.json")
+          report_path = Path("reports/audit.json")
           if not report_path.exists():
               raise SystemExit(0)
 
