@@ -36,7 +36,7 @@ Traditional scanners miss the two things engineering and AppSec teams care about
   * `API2:2023` Broken Authentication — offline RFC 7519 JWT header/claim auditing (`JWT-*`)
   * `API8:2023` Security Misconfiguration — CSP/HSTS/clickjacking headers, `Set-Cookie` flags, leaky banners, and CORS origin trust boundaries (`HDR-*`, `COOKIE-01`, `CORS-*`)
   * `API9:2023` Improper Inventory Management — SPA-aware Swagger/OpenAPI, Prometheus `/metrics`, and sensitive directory probes (`EXP-*`)
-* **CVSS v3.1 Severity Mapping & Actionable Remediation** — every finding outputs standardized severity (`Critical` → `Info`), CVSS score, raw evidence, and concrete engineering remediation across Rich terminal tables, JSON, and self-contained HTML reports.
+* **Baseline CVSS-Aligned Severity Mapping & Actionable Remediation** — every finding outputs standardized severity (`Critical` → `Info`), a baseline severity score, raw evidence, and concrete engineering remediation across Rich terminal tables, JSON, and self-contained HTML reports.
 
 ---
 
@@ -110,20 +110,27 @@ apiguard audit https://petstore.swagger.io \
   --json-out reports/petstore-audit.json \
   --html-out reports/petstore-audit.html
 
-# Full audit with RBAC/BOLA policy manifest, JSON/HTML reports, and CI gate
+# Full audit with two-user BOLA policy manifest, JSON/HTML reports, and CI gate
+export USER_A_TOKEN="<jwt-for-user-a>"
+export USER_B_TOKEN="<jwt-for-user-b>"
 apiguard audit http://127.0.0.1:3000 \
   --policy examples/juice-shop-policy.yaml \
   --json-out reports/audit.json \
   --html-out reports/audit.html \
   --fail-on High
+
+# Or run the unauthenticated baseline policy (no tokens required)
+apiguard audit http://127.0.0.1:3000 --policy examples/anonymous-baseline-policy.yaml
 ```
 
 *(On Windows PowerShell, replace `\` line continuations with backticks `` ` `` or run on a single line. Both `apiguard` and `python -m apiguard` work identically.)*
 
 ### 2. Inspect a JWT Token Offline
 
+Pass `-` to read the token from `stdin` so secrets stay out of shell history:
+
 ```bash
-apiguard inspect-jwt "<jwt-token>" --json-out reports/jwt-audit.json
+printf '%s' "<jwt-token>" | apiguard inspect-jwt - --json-out reports/jwt-audit.json
 ```
 
 ### CLI Options & Exit Codes
@@ -132,15 +139,16 @@ apiguard inspect-jwt "<jwt-token>" --json-out reports/jwt-audit.json
 | :--- | :--- | :--- |
 | `apiguard audit <URL>` | Run posture, CORS, exposure, and optional policy/JWT checks | Required |
 | `--policy, -p <PATH>` | YAML authorization policy manifest for role/access checks | `None` |
-| `--jwt <TOKEN>` | Optional JWT string to lint offline alongside the HTTP audit | `None` |
+| `--jwt <TOKEN>` | Optional JWT string to lint offline (pass `-` to read from `stdin`) | `None` |
 | `--json-out <PATH>` | Write machine-readable JSON audit report | `None` |
 | `--html-out <PATH>` | Write self-contained HTML audit report | `None` |
-| `--fail-on <SEVERITY>` | CI gate (`Critical`, `High`, `Medium`, `Low`, `Info`) | `None` |
+| `--fail-on <SEVERITY>` | CI gate (`Critical`, `High`, `Medium`, `Low`, `Info`, case-insensitive) | `None` |
+| `--safe-methods-only` | Skip mutating policy rules (`POST`, `PUT`, `PATCH`, `DELETE`) | `False` |
 | `--timeout <SECONDS>` | HTTP request timeout | `10.0` |
-| `apiguard inspect-jwt <TOKEN>` | Standalone offline JWT structure & claim linter | Required |
+| `apiguard inspect-jwt <TOKEN>` | Standalone offline JWT linter (pass `-` to read from `stdin`) | Required |
 | `apiguard --version, -V` | Print installed version and exit | — |
 
-**Exit Codes:** `0` = audit completed (below `--fail-on` threshold) · `1` = finding met/exceeded `--fail-on` gate · `2` = target unreachable.
+**Exit Codes:** `0` = audit completed (below `--fail-on` threshold) · `1` = finding met/exceeded `--fail-on` gate · `2` = target unreachable, invalid policy schema, or connectivity error when `--fail-on` is set.
 
 ---
 
@@ -172,39 +180,41 @@ flowchart LR
     F --> G["Rich CLI + JSON + HTML + CI Gate"]
 ```
 
-1. **Headers, Banners & Cookies ([`headers.py`](src/apiguard/checks/headers.py)):** Checks `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options` (with `CSP frame-ancestors` awareness to prevent false positives), `Referrer-Policy`, `Strict-Transport-Security`, leaky disclosure headers (`Server`, `X-Powered-By`, `X-AspNet-Version`, `X-Recruiting`), and `Set-Cookie` (`HttpOnly`, `Secure`, `SameSite`).
-2. **CORS Trust Boundary ([`cors.py`](src/apiguard/checks/cors.py)):** Probes with an untrusted `Origin: https://untrusted.example` header to detect arbitrary origin reflection and wildcard `*` policies combined with `Access-Control-Allow-Credentials: true`.
-3. **SPA-Aware Operational Exposure ([`exposure.py`](src/apiguard/checks/exposure.py)):** Probes `/api-docs/`, `/swagger.json`, `/metrics`, `/ftp`, `/encryptionkeys`, and `/support/logs` while filtering out Single Page Application HTML catch-all responses.
-4. **Declarative RBAC / BOLA Matrix ([`auth_matrix.py`](src/apiguard/checks/auth_matrix.py)):** Executes method/path/payload rules across configured roles (`bearer_token` or custom `headers`) and flags unexpected HTTP status codes.
-5. **Offline JWT Hygiene & Reporting ([`jwt_audit.py`](src/apiguard/checks/jwt_audit.py), [`reporter.py`](src/apiguard/reporter.py)):** Decodes compact JWS segments offline to flag `alg=none`, HMAC usage notes, missing `exp`, excessive TTLs (`> 24h`), and sensitive claims (`password`, `secret`, `ssn`, `credit_card`, `private_key`, etc.).
+1. **Headers, Banners & Cookies ([`headers.py`](src/apiguard/checks/headers.py)):** Validates `Content-Security-Policy` (flagging `*`, `'unsafe-inline'`, `'unsafe-eval'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options` (`DENY`/`SAMEORIGIN` with non-wildcard `CSP frame-ancestors` awareness), `Referrer-Policy`, `Strict-Transport-Security` (`max-age >= 15768000`), leaky disclosure headers (`Server`, `X-Powered-By`, `X-AspNet-Version`, `X-Recruiting`), and parsed `Set-Cookie` attributes (`HttpOnly`, `Secure`, `SameSite`).
+2. **CORS Trust Boundary ([`cors.py`](src/apiguard/checks/cors.py)):** Probes with `Origin: https://untrusted.example` and `Origin: null` to detect arbitrary/`null` origin reflection and wildcard `*` policies.
+3. **SPA-Aware Operational Exposure ([`exposure.py`](src/apiguard/checks/exposure.py)):** Probes `/api-docs/`, `/docs`, `/swagger.json`, `/v2/swagger.json`, `/openapi.json`, `/v3/api-docs`, `/metrics`, `/ftp`, `/encryptionkeys`, `/support/logs`, `/.env`, and `/actuator/health` while filtering out Single Page App HTML catch-all responses.
+4. **Declarative RBAC / BOLA Matrix ([`auth_matrix.py`](src/apiguard/checks/auth_matrix.py)):** Validates policy schema strictly, interpolates `${ENV_VAR}` secrets, executes requests with `follow_redirects=False` by default (preventing `302 -> /login -> 200` false positives), and flags unexpected HTTP status codes.
+5. **Offline JWT Hygiene & Reporting ([`jwt_audit.py`](src/apiguard/checks/jwt_audit.py), [`reporter.py`](src/apiguard/reporter.py)):** Decodes compact JWS segments offline to flag `alg=none`, HMAC usage notes, missing/invalid/expired `exp`, excessive TTLs (`> 24h` with or without `iat`), and sensitive claims (`password`, `secret`, `ssn`, `credit_card`, `private_key`, etc.).
 
 ---
 
 ## Declarative RBAC / BOLA Policy Manifest
 
-Define expected access boundaries per role in YAML (see [`examples/juice-shop-policy.yaml`](examples/juice-shop-policy.yaml)):
+Define expected access boundaries per role in YAML using `${ENV_VAR}` placeholders so secrets are never committed (see [`examples/juice-shop-policy.yaml`](examples/juice-shop-policy.yaml)):
 
 ```yaml
 roles:
   anonymous: {}
-  standard_user:
-    bearer_token: "<USER_JWT_TOKEN>"
+  user_a:
+    bearer_token: "${USER_A_TOKEN}"
+  user_b:
+    bearer_token: "${USER_B_TOKEN}"
   service_client:
     headers:
-      X-API-Key: "<SERVICE_KEY>"
+      X-API-Key: "${SERVICE_API_KEY}"
 
 rules:
   - method: GET
-    path: /rest/basket/1
-    role: anonymous
+    path: /rest/basket/2
+    role: user_a
     expected_statuses: [401, 403]
     severity: High
-    cvss_score: 7.5
-    description: Unauthenticated access to customer basket endpoint
+    cvss_score: 8.1
+    description: "Cross-user BOLA: User A must not read User B's basket"
 
   - method: DELETE
     path: /api/admin/users/42
-    role: standard_user
+    role: user_a
     expected_statuses: [403]
     severity: Critical
     cvss_score: 9.1
@@ -220,28 +230,32 @@ rules:
 
 | Rule ID | Check | Default Severity | CVSS |
 | :--- | :--- | :--- | :--- |
-| `HDR-01` | Missing `Content-Security-Policy` header | Medium | 5.4 |
-| `HDR-02` | Missing `X-Content-Type-Options` header | Low | 3.7 |
-| `HDR-03` | Missing clickjacking protection (`X-Frame-Options` / `CSP frame-ancestors`) | Low | 3.7 |
+| `HDR-01` | Missing or weak `Content-Security-Policy` header (`*`, `'unsafe-inline'`, `'unsafe-eval'`) | Medium | 5.4 |
+| `HDR-02` | Missing or invalid `X-Content-Type-Options` header (must be `nosniff`) | Low | 3.7 |
+| `HDR-03` | Missing or weak clickjacking protection (`X-Frame-Options` / `CSP frame-ancestors`) | Low | 3.7 |
 | `HDR-04` | Missing `Referrer-Policy` header | Info | 0.0 |
-| `HDR-05` | Missing `Strict-Transport-Security` (HSTS) header | Medium (HTTPS) / Low (HTTP) | 5.3 / 3.1 |
+| `HDR-05` | Missing or weak `Strict-Transport-Security` (HSTS `max-age < 15768000`) | Medium (HTTPS) / Low (HTTP) | 5.3 / 3.1 |
 | `HDR-06` | Information disclosure via `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-Recruiting` | Info | 0.0 |
-| `COOKIE-01` | `Set-Cookie` missing `HttpOnly`, `Secure` (HTTPS), or `SameSite` | Medium | 5.3 |
+| `COOKIE-01` | `Set-Cookie` attribute missing `HttpOnly`, `Secure` (HTTPS / `SameSite=None`), or `SameSite` | Medium | 5.3 |
 | `CORS-01` | Arbitrary `Origin` reflected in `Access-Control-Allow-Origin` | High (with credentials) / Medium | 8.1 / 5.4 |
-| `CORS-02` | Permissive wildcard `Access-Control-Allow-Origin: *` | Medium (with credentials) / Low | 5.3 / 3.7 |
-| `EXP-01` | Publicly accessible Swagger UI (`/api-docs/`) | Low | 3.7 |
-| `EXP-02` | Publicly accessible OpenAPI JSON (`/swagger.json`) | Low | 3.7 |
+| `CORS-02` | Permissive wildcard `Access-Control-Allow-Origin: *` | Low | 3.7 |
+| `CORS-03` | Permissive `Origin: null` reflected in `Access-Control-Allow-Origin` | High (with credentials) / Medium | 8.1 / 5.4 |
+| `EXP-01` | Publicly accessible interactive API docs (`/api-docs/`, `/docs`) | Low | 3.7 |
+| `EXP-02` | Publicly accessible OpenAPI/Swagger JSON (`/swagger.json`, `/v2/swagger.json`, `/openapi.json`, `/v3/api-docs`) | Low | 3.7 |
 | `EXP-03` | Unauthenticated Prometheus metrics (`/metrics`) | Medium | 5.3 |
 | `EXP-04` | Unauthenticated sensitive file directory (`/ftp`) | High | 7.5 |
 | `EXP-05` | Unauthenticated encryption keys directory (`/encryptionkeys`) | High | 7.5 |
 | `EXP-06` | Unauthenticated application logs directory (`/support/logs`) | High | 7.5 |
+| `EXP-07` | Unauthenticated environment file exposed (`/.env`) | Critical | 9.1 |
+| `EXP-08` | Unauthenticated Spring Boot Actuator endpoint (`/actuator/health`) | Low | 3.7 |
 | `AUTHZ-xx` | Declarative role/endpoint authorization policy violation | Configurable (default `High`) | 7.5 |
 | `JWT-00` | Malformed or unparseable JWT structure | Low | 3.1 |
 | `JWT-01` | Insecure JWT algorithm (`alg=none` or missing) | Critical | 9.1 |
 | `JWT-02` | Symmetric HMAC JWT signing note (`HS*`) | Info | 0.0 |
-| `JWT-03` | Missing `exp` expiration claim | Medium | 5.3 |
-| `JWT-04` | Excessive token TTL (`> 24h`) | Low | 3.7 |
+| `JWT-03` | Missing or non-numeric `exp` expiration claim | Medium | 5.3 |
+| `JWT-04` | Excessive token TTL (`> 24h`, with or without `iat`) | Low | 3.7 |
 | `JWT-05` | Sensitive claim embedded in JWT payload (`password`, `secret`, `ssn`, etc.) | Medium | 5.3 |
+| `JWT-06` | Expired JWT access token (`exp` in the past) | Low | 3.1 |
 
 </details>
 
@@ -251,7 +265,7 @@ rules:
 
 You can try ApiGuard directly in GitHub Actions using the included [`live-demo-audit.yml`](.github/workflows/live-demo-audit.yml) workflow (**Actions → Live Demo Audit → Run workflow** with an optional `target_url` or an ephemeral OWASP Juice Shop container, publishing a Job Summary table and downloadable HTML/JSON artifacts).
 
-To add ApiGuard as a pull-request quality gate in your own repository:
+To add ApiGuard as a pull-request quality gate in your own repository (add `--policy ./your-policy.yaml` if you maintain an authorization manifest in your repo):
 
 ```yaml
 name: API Security Gate
@@ -264,14 +278,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - name: Run ApiGuard Security & Policy Audit
+      - name: Run ApiGuard Security Audit
         run: |
           uvx --from git+https://github.com/Noa-afk514/apiguard.git apiguard audit \
             "${{ vars.STAGING_API_URL }}" \
-            --policy examples/juice-shop-policy.yaml \
             --json-out reports/audit.json \
             --html-out reports/audit.html \
             --fail-on High
+            # Add `--policy ./policy.yaml` once you create an RBAC/BOLA manifest
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -289,7 +303,9 @@ apiguard/
 │   ├── ci.yml                      # Automated Ruff lint + pytest CI pipeline
 │   └── live-demo-audit.yml         # Manual CI demo (OWASP Juice Shop container or custom URL)
 ├── docs/screenshots/               # Live CLI, JWT linter & HTML report screenshots
-├── examples/juice-shop-policy.yaml # Declarative RBAC/BOLA policy manifest
+├── examples/
+│   ├── juice-shop-policy.yaml          # Two-user RBAC & BOLA manifest (${USER_A_TOKEN}/${USER_B_TOKEN})
+│   └── anonymous-baseline-policy.yaml  # Unauthenticated baseline policy manifest
 ├── samples/                        # Verified JSON & HTML sample outputs
 ├── src/apiguard/
 │   ├── cli.py                      # Typer CLI (`audit`, `inspect-jwt`, `--version`)

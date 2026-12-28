@@ -1,8 +1,17 @@
-# Declarative Authorization QA Policy for Local OWASP Juice Shop (v20.5.0)
-# Verifies that unauthenticated callers are denied access to protected endpoints.
+# Declarative Two-User RBAC & BOLA Authorization Policy for OWASP Juice Shop
+# Demonstrates both unauthenticated access checks (anonymous) and cross-tenant
+# Broken Object Level Authorization (User A accessing User B's resources).
+#
+# Supply runtime tokens via environment variables (never commit real secrets):
+#   export USER_A_TOKEN="<jwt-for-user-a>"
+#   export USER_B_TOKEN="<jwt-for-user-b>"
 
 roles:
   anonymous: {}
+  user_a:
+    bearer_token: "${USER_A_TOKEN}"
+  user_b:
+    bearer_token: "${USER_B_TOKEN}"
 
 rules:
   - method: GET
@@ -11,7 +20,7 @@ rules:
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 7.5
-    description: Unauthenticated access to customer basket endpoint
+    description: Unauthenticated caller must not access customer basket #1
 
   - method: GET
     path: /api/Users
@@ -19,15 +28,7 @@ rules:
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 7.5
-    description: Unauthenticated listing of user accounts
-
-  - method: GET
-    path: /api/Complaints
-    role: anonymous
-    expected_statuses: [401, 403]
-    severity: Medium
-    cvss_score: 5.3
-    description: Unauthenticated access to customer complaints
+    description: Unauthenticated caller must not list user accounts
 
   - method: GET
     path: /rest/order-history/orders
@@ -35,4 +36,20 @@ rules:
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 7.5
-    description: Unauthenticated access to accounting order-history endpoint
+    description: Unauthenticated caller must not view order history
+
+  - method: GET
+    path: /rest/basket/2
+    role: user_a
+    expected_statuses: [401, 403]
+    severity: High
+    cvss_score: 8.1
+    description: "Cross-user BOLA: User A must not read User B's basket (/rest/basket/2)"
+
+  - method: GET
+    path: /rest/basket/1
+    role: user_b
+    expected_statuses: [401, 403]
+    severity: High
+    cvss_score: 8.1
+    description: "Cross-user BOLA: User B must not read User A's basket (/rest/basket/1)"

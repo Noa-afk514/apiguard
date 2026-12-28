@@ -18,9 +18,41 @@ EXPOSED_PATHS: list[tuple[str, str, str, Severity, float, str]] = [
         "Restrict Swagger/OpenAPI endpoints to internal networks or authenticated engineers in production.",
     ),
     (
+        "/docs",
+        "EXP-01",
+        "Publicly Accessible Interactive API Documentation (`/docs`)",
+        Severity.LOW,
+        3.7,
+        "Disable or authenticate `/docs` (Swagger UI / ReDoc) in production environments.",
+    ),
+    (
         "/swagger.json",
         "EXP-02",
         "Publicly Accessible OpenAPI / Swagger Specification",
+        Severity.LOW,
+        3.7,
+        "Disable public OpenAPI JSON endpoints in production environments.",
+    ),
+    (
+        "/v2/swagger.json",
+        "EXP-02",
+        "Publicly Accessible OpenAPI / Swagger Specification (`/v2/swagger.json`)",
+        Severity.LOW,
+        3.7,
+        "Disable public OpenAPI JSON endpoints in production environments.",
+    ),
+    (
+        "/openapi.json",
+        "EXP-02",
+        "Publicly Accessible OpenAPI Specification (`/openapi.json`)",
+        Severity.LOW,
+        3.7,
+        "Disable public OpenAPI JSON endpoints in production environments.",
+    ),
+    (
+        "/v3/api-docs",
+        "EXP-02",
+        "Publicly Accessible OpenAPI Specification (`/v3/api-docs`)",
         Severity.LOW,
         3.7,
         "Disable public OpenAPI JSON endpoints in production environments.",
@@ -57,27 +89,53 @@ EXPOSED_PATHS: list[tuple[str, str, str, Severity, float, str]] = [
         7.5,
         "Store logs outside the web root and require admin authentication for log access.",
     ),
+    (
+        "/.env",
+        "EXP-07",
+        "Unauthenticated Environment Configuration File Exposed (`/.env`)",
+        Severity.CRITICAL,
+        9.1,
+        "Block access to dotfiles in web server config and rotate any exposed secrets immediately.",
+    ),
+    (
+        "/actuator/health",
+        "EXP-08",
+        "Unauthenticated Spring Actuator Endpoint Exposed (`/actuator/health`)",
+        Severity.LOW,
+        3.7,
+        "Restrict Spring Boot Actuator endpoints to internal networks or require admin authentication.",
+    ),
 ]
+
+JSON_DOC_PATHS = {"/swagger.json", "/v2/swagger.json", "/openapi.json", "/v3/api-docs", "/actuator/health"}
+UI_DOC_PATHS = {"/api-docs/", "/docs"}
+DIR_PATHS = {"/ftp", "/encryptionkeys", "/support/logs"}
 
 
 def _looks_like_spa_fallback(response: httpx.Response, path: str) -> bool:
     """Detect SPA HTML fallback pages so normal catch-all routes are not misflagged."""
     content_type = response.headers.get("content-type", "").lower()
+    body_lower = response.text[:1500].lower()
+
     if path == "/metrics":
         return "text/html" in content_type
-    if path == "/swagger.json":
+    if path in JSON_DOC_PATHS:
         return "json" not in content_type
-    if path in ("/ftp", "/encryptionkeys", "/support/logs"):
-        body_lower = response.text[:1000].lower()
-        return "<app-root" in body_lower or "listing directory" not in body_lower and "index of" not in body_lower
-    if path == "/api-docs/":
-        body_lower = response.text[:1500].lower()
-        return "swagger" not in body_lower and "openapi" not in body_lower
+    if path in DIR_PATHS:
+        return "<app-root" in body_lower or (
+            "listing directory" not in body_lower and "index of" not in body_lower
+        )
+    if path in UI_DOC_PATHS:
+        return "swagger" not in body_lower and "openapi" not in body_lower and "redoc" not in body_lower
+    if path == "/.env":
+        if "text/html" in content_type or "<html" in body_lower or "<!doctype" in body_lower:
+            return True
+        return "=" not in response.text[:1000]
     return False
 
 
 def check_operational_exposure(client: httpx.Client, base_url: str) -> list[Finding]:
-    """Check common API documentation, metrics, and sensitive operational directories."""
+    """Check common API documentation, metrics, dotfile, and operational directories."""
     findings: list[Finding] = []
     normalized_base = base_url.rstrip("/") + "/"
 

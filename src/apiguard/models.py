@@ -16,6 +16,16 @@ class Severity(StrEnum):
     LOW = "Low"
     INFO = "Info"
 
+    @classmethod
+    def parse(cls, raw: str) -> Severity:
+        """Parse a severity string case-insensitively or raise ValueError."""
+        normalized = raw.strip().lower()
+        for member in cls:
+            if member.value.lower() == normalized:
+                return member
+        valid = ", ".join(m.value for m in cls)
+        raise ValueError(f"Invalid severity {raw!r}; expected one of: {valid}.")
+
 
 SEVERITY_ORDER: dict[Severity, int] = {
     Severity.CRITICAL: 0,
@@ -62,6 +72,10 @@ class AuditReport:
         """Append multiple findings to the report."""
         self.findings.extend(findings)
 
+    def has_execution_errors(self) -> bool:
+        """Return True if any probe failed to execute due to connectivity errors."""
+        return any(f.category == "Connectivity" for f in self.findings)
+
     def sorted_findings(self) -> list[Finding]:
         """Return findings sorted from highest to lowest severity."""
         return sorted(
@@ -83,6 +97,7 @@ class AuditReport:
             "generated_at": self.generated_at,
             "summary": {
                 "total": len(self.findings),
+                "has_execution_errors": self.has_execution_errors(),
                 "by_severity": self.severity_counts(),
             },
             "findings": [f.to_dict() for f in self.sorted_findings()],

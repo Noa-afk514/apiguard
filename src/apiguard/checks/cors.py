@@ -10,7 +10,7 @@ PROBE_ORIGIN = "https://untrusted.example"
 
 
 def check_cors_policy(client: httpx.Client, base_url: str) -> list[Finding]:
-    """Check whether the server exposes wildcard CORS or reflects untrusted origins."""
+    """Check whether the server exposes wildcard CORS or reflects untrusted/null origins."""
     findings: list[Finding] = []
     try:
         response = client.get(base_url, headers={"Origin": PROBE_ORIGIN})
@@ -48,16 +48,46 @@ def check_cors_policy(client: httpx.Client, base_url: str) -> list[Finding]:
             )
         )
     elif acao == "*":
+        note = (
+            " (Allow-Credentials: true also set; browsers block credentialed `*` reads, "
+            "but uncredentialed cross-origin reads remain open)"
+            if acac == "true"
+            else " (Allow-Credentials: absent)"
+        )
         findings.append(
             Finding(
                 rule_id="CORS-02",
                 title="Permissive Wildcard CORS Policy (`Access-Control-Allow-Origin: *`)",
                 category="A05:2021 Security Misconfiguration",
-                severity=Severity.MEDIUM if acac == "true" else Severity.LOW,
-                cvss_score=5.3 if acac == "true" else 3.7,
+                severity=Severity.LOW,
+                cvss_score=3.7,
                 target=target,
-                evidence=f"Access-Control-Allow-Origin: * (Allow-Credentials: {acac or 'absent'})",
+                evidence=f"Access-Control-Allow-Origin: *{note}",
                 remediation="Restrict `Access-Control-Allow-Origin` to explicit trusted frontend origins.",
+            )
+        )
+
+    # Probe Origin: null (exploitable via sandboxed iframes / local file origins)
+    try:
+        null_resp = client.get(base_url, headers={"Origin": "null"})
+    except httpx.HTTPError:
+        return findings
+
+    null_acao = null_resp.headers.get("access-control-allow-origin", "").strip()
+    null_acac = null_resp.headers.get("access-control-allow-credentials", "").strip().lower()
+    if null_acao.lower() == "null":
+        severity = Severity.HIGH if null_acac == "true" else Severity.MEDIUM
+        cvss = 8.1 if null_acac == "true" else 5.4
+        findings.append(
+            Finding(
+                rule_id="CORS-03",
+                title="Permissive `Origin: null` Accepted in CORS Policy",
+                category="A05:2021 Security Misconfiguration",
+                severity=severity,
+                cvss_score=cvss,
+                target=str(null_resp.url),
+                evidence=f"Sent Origin: null -> ACAO: {null_acao}, ACAC: {null_acac or 'absent'}",
+                remediation="Reject `Origin: null` in CORS allowlists; sandboxed iframes can forge `null` origins.",
             )
         )
 

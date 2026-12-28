@@ -7,6 +7,7 @@ from pathlib import Path
 
 from jinja2 import Template
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from apiguard.models import AuditReport, Severity
@@ -93,7 +94,7 @@ HTML_TEMPLATE = Template(
 def print_console_report(report: AuditReport, console: Console | None = None) -> None:
     """Render a structured summary table to the terminal."""
     out = console or Console()
-    out.print(f"\n[bold]ApiGuard Audit Summary[/bold] — Target: [cyan]{report.target_url}[/cyan]")
+    out.print(f"\n[bold]ApiGuard Audit Summary[/bold] — Target: [cyan]{escape(report.target_url)}[/cyan]")
 
     counts = report.severity_counts()
     summary_line = " | ".join(f"{sev}: {cnt}" for sev, cnt in counts.items())
@@ -109,11 +110,11 @@ def print_console_report(report: AuditReport, console: Console | None = None) ->
     for finding in report.sorted_findings():
         color = SEVERITY_COLORS[finding.severity]
         table.add_row(
-            finding.rule_id,
-            f"[{color}]{finding.severity.value}[/{color}]",
+            escape(finding.rule_id),
+            f"[{color}]{escape(finding.severity.value)}[/{color}]",
             f"{finding.cvss_score:.1f}",
-            finding.title,
-            finding.evidence,
+            escape(finding.title),
+            escape(finding.evidence),
         )
 
     out.print(table)

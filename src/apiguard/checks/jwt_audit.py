@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from typing import Any
 
 from apiguard.models import Finding, Severity
@@ -33,8 +34,18 @@ def _walk_keys(obj: Any, prefix: str = "") -> list[str]:
     return found
 
 
-def inspect_jwt_token(token: str, target_label: str = "JWT Token") -> list[Finding]:
-    """Audit a JWT string offline for insecure algorithms, lifetime gaps, and sensitive claims."""
+def _is_numeric_timestamp(value: Any) -> bool:
+    """Return True if value is an int or float (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def inspect_jwt_token(
+    token: str,
+    target_label: str = "JWT Token",
+    *,
+    now: float | None = None,
+) -> list[Finding]:
+    """Audit a JWT string offline for insecure algorithms, expiry, lifetime, and sensitive claims."""
     parts = token.strip().split(".")
     if len(parts) != 3:
         return [
@@ -53,7 +64,7 @@ def inspect_jwt_token(token: str, target_label: str = "JWT Token") -> list[Findi
     try:
         header = _decode_b64json(parts[0])
         payload = _decode_b64json(parts[1])
-    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return [
             Finding(
                 rule_id="JWT-00",
@@ -62,7 +73,7 @@ def inspect_jwt_token(token: str, target_label: str = "JWT Token") -> list[Findi
                 severity=Severity.LOW,
                 cvss_score=3.1,
                 target=target_label,
-                evidence=f"Failed to decode Base64URL JSON: {exc}",
+                evidence=f"Failed to decode Base64URL JSON object: {exc}",
                 remediation="Validate token formatting before verification.",
             )
         ]
@@ -97,6 +108,7 @@ def inspect_jwt_token(token: str, target_label: str = "JWT Token") -> list[Findi
             )
         )
 
+    current_ts = time.time() if now is None else now
     exp = payload.get("exp")
     iat = payload.get("iat")
     if exp is None:
@@ -112,20 +124,48 @@ def inspect_jwt_token(token: str, target_label: str = "JWT Token") -> list[Findi
                 remediation="Always issue short-lived access tokens with an explicit `exp` claim.",
             )
         )
-    elif isinstance(exp, (int, float)) and isinstance(iat, (int, float)) and (exp - iat) > MAX_RECOMMENDED_TTL_SECONDS:
-        ttl_hours = round((exp - iat) / 3600, 1)
+    elif not _is_numeric_timestamp(exp):
         findings.append(
             Finding(
-                rule_id="JWT-04",
-                title="Excessive JWT Access Token Lifetime",
+                rule_id="JWT-03",
+                title="Invalid JWT Expiration (`exp`) Claim Type",
                 category="A07:2021 Identification and Authentication Failures",
-                severity=Severity.LOW,
-                cvss_score=3.7,
+                severity=Severity.MEDIUM,
+                cvss_score=5.3,
                 target=target_label,
-                evidence=f"Token TTL is {ttl_hours} hours (exceeds 24h recommendation).",
-                remediation="Shorten access token TTL (e.g., 15m-1h) and use revocable refresh tokens.",
+                evidence=f"JWT `exp` claim must be a numeric Unix timestamp, got {exp!r}.",
+                remediation="Set `exp` to a numeric NumericDate Unix timestamp (RFC 7519).",
             )
         )
+    else:
+        if exp < current_ts:
+            findings.append(
+                Finding(
+                    rule_id="JWT-06",
+                    title="Expired JWT Access Token",
+                    category="A07:2021 Identification and Authentication Failures",
+                    severity=Severity.LOW,
+                    cvss_score=3.1,
+                    target=target_label,
+                    evidence=f"JWT expired (exp={exp} < current_ts={int(current_ts)}).",
+                    remediation="Reject expired tokens server-side and refresh short-lived credentials.",
+                )
+            )
+        ttl_baseline = iat if _is_numeric_timestamp(iat) else current_ts
+        if (exp - ttl_baseline) > MAX_RECOMMENDED_TTL_SECONDS:
+            ttl_hours = round((exp - ttl_baseline) / 3600, 1)
+            findings.append(
+                Finding(
+                    rule_id="JWT-04",
+                    title="Excessive JWT Access Token Lifetime",
+                    category="A07:2021 Identification and Authentication Failures",
+                    severity=Severity.LOW,
+                    cvss_score=3.7,
+                    target=target_label,
+                    evidence=f"Token TTL is {ttl_hours} hours (exceeds 24h recommendation).",
+                    remediation="Shorten access token TTL (e.g., 15m-1h) and use revocable refresh tokens.",
+                )
+            )
 
     for claim_path in _walk_keys(payload):
         leaf = claim_path.rsplit(".", 1)[-1].lower()

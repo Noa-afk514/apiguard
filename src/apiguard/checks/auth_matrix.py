@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -11,14 +13,150 @@ import yaml
 
 from apiguard.models import Finding, Severity
 
+ALLOWED_TOP_KEYS = {"roles", "rules"}
+ALLOWED_RULE_KEYS = {
+    "method",
+    "path",
+    "role",
+    "expected_statuses",
+    "severity",
+    "cvss_score",
+    "description",
+    "json_body",
+    "follow_redirects",
+}
+ALLOWED_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+ENV_VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _resolve_env_vars(value: Any, *, context: str) -> Any:
+    """Interpolate `${ENV_VAR}` placeholders, failing hard if any referenced variable is missing."""
+    if isinstance(value, str):
+        def _replace(match: re.Match[str]) -> str:
+            var_name = match.group(1)
+            resolved = os.environ.get(var_name)
+            if not resolved:
+                raise ValueError(
+                    f"Policy manifest {context} references environment variable "
+                    f"'{var_name}', which is not set or empty."
+                )
+            return resolved
+
+        return ENV_VAR_PATTERN.sub(_replace, value)
+    if isinstance(value, dict):
+        return {k: _resolve_env_vars(v, context=f"{context}.{k}") for k, v in value.items()}
+    if isinstance(value, list):
+        return [_resolve_env_vars(v, context=f"{context}[{i}]") for i, v in enumerate(value)]
+    return value
+
+
+def validate_policy_manifest(policy: dict[str, Any], *, resolve_env: bool = True) -> dict[str, Any]:
+    """Validate policy manifest structure and values, raising ValueError on schema errors."""
+    if not isinstance(policy, dict):
+        raise TypeError("Policy manifest must be a YAML mapping.")
+
+    unknown_top = set(policy.keys()) - ALLOWED_TOP_KEYS
+    if unknown_top:
+        raise ValueError(
+            f"Unknown top-level key(s) in policy manifest: {sorted(unknown_top)}. "
+            f"Expected keys: {sorted(ALLOWED_TOP_KEYS)}."
+        )
+
+    roles = policy.get("roles")
+    if not isinstance(roles, dict) or not roles:
+        raise ValueError("Policy manifest must define a non-empty 'roles' mapping.")
+
+    validated_roles: dict[str, dict[str, Any]] = {}
+    for role_name, role_cfg in roles.items():
+        if not isinstance(role_name, str) or not role_name.strip():
+            raise ValueError("Each role name under 'roles' must be a non-empty string.")
+        if role_cfg is None:
+            role_cfg = {}
+        if not isinstance(role_cfg, dict):
+            raise TypeError(f"Role '{role_name}' configuration must be a mapping.")
+        validated_roles[role_name] = (
+            _resolve_env_vars(role_cfg, context=f"roles.{role_name}") if resolve_env else dict(role_cfg)
+        )
+
+    rules = policy.get("rules")
+    if not isinstance(rules, list) or not rules:
+        raise ValueError("Policy manifest must define a non-empty 'rules' list.")
+
+    validated_rules: list[dict[str, Any]] = []
+    for idx, rule in enumerate(rules, start=1):
+        if not isinstance(rule, dict):
+            raise TypeError(f"Rule #{idx} must be a YAML mapping.")
+
+        unknown_rule_keys = set(rule.keys()) - ALLOWED_RULE_KEYS
+        if unknown_rule_keys:
+            raise ValueError(
+                f"Rule #{idx} has unknown key(s): {sorted(unknown_rule_keys)}."
+            )
+
+        method = str(rule.get("method", "GET")).strip().upper()
+        if method not in ALLOWED_METHODS:
+            raise ValueError(
+                f"Rule #{idx} has unsupported HTTP method {method!r}; "
+                f"expected one of {sorted(ALLOWED_METHODS)}."
+            )
+
+        path = rule.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError(f"Rule #{idx} must specify a non-empty 'path' string.")
+
+        role_name = rule.get("role", "anonymous")
+        if not isinstance(role_name, str) or role_name not in validated_roles:
+            raise ValueError(
+                f"Rule #{idx} references undefined role {role_name!r}; "
+                f"defined roles: {sorted(validated_roles)}."
+            )
+
+        expected_raw = rule.get("expected_statuses", [401, 403])
+        if not isinstance(expected_raw, list) or not expected_raw:
+            raise ValueError(f"Rule #{idx} 'expected_statuses' must be a non-empty list of integers.")
+        expected: list[int] = []
+        for code in expected_raw:
+            if isinstance(code, bool) or not isinstance(code, int) or not (100 <= code <= 599):
+                raise ValueError(f"Rule #{idx} has invalid HTTP status code {code!r}.")
+            expected.append(code)
+
+        severity_raw = rule.get("severity", "High")
+        if not isinstance(severity_raw, str):
+            raise TypeError(f"Rule #{idx} 'severity' must be a string.")
+        severity = Severity.parse(severity_raw)
+
+        cvss_raw = rule.get("cvss_score", 7.5)
+        if isinstance(cvss_raw, bool) or not isinstance(cvss_raw, (int, float)):
+            raise TypeError(f"Rule #{idx} 'cvss_score' must be numeric.")
+        cvss = float(cvss_raw)
+        if not (0.0 <= cvss <= 10.0):
+            raise ValueError(f"Rule #{idx} 'cvss_score' must be between 0.0 and 10.0.")
+
+        validated_rules.append(
+            {
+                "method": method,
+                "path": path.strip(),
+                "role": role_name,
+                "expected_statuses": expected,
+                "severity": severity,
+                "cvss_score": cvss,
+                "description": str(rule.get("description") or f"{role_name} access to {method} {path}"),
+                "json_body": rule.get("json_body"),
+                "follow_redirects": bool(rule.get("follow_redirects", False)),
+            }
+        )
+
+    return {"roles": validated_roles, "rules": validated_rules}
+
 
 def load_policy_manifest(path: Path) -> dict[str, Any]:
-    """Load an authorization policy YAML manifest from disk."""
+    """Load, validate, and resolve environment variables in a YAML policy manifest."""
     with path.open("r", encoding="utf-8") as handle:
-        data = yaml.safe_load(handle) or {}
-    if not isinstance(data, dict):
-        raise TypeError("Policy manifest must be a YAML mapping")
-    return data
+        data = yaml.safe_load(handle)
+    if data is None:
+        raise ValueError(f"Policy manifest '{path}' is empty.")
+    return validate_policy_manifest(data, resolve_env=True)
 
 
 def _build_auth_headers(role_cfg: dict[str, Any]) -> dict[str, str]:
@@ -35,33 +173,41 @@ def run_auth_matrix_checks(
     client: httpx.Client,
     base_url: str,
     policy: dict[str, Any],
+    *,
+    safe_methods_only: bool = False,
 ) -> list[Finding]:
     """Verify endpoints enforce expected HTTP status codes across declared roles."""
+    validated = validate_policy_manifest(policy, resolve_env=True)
     findings: list[Finding] = []
-    roles: dict[str, dict[str, Any]] = policy.get("roles") or {"anonymous": {}}
-    rules: list[dict[str, Any]] = policy.get("rules") or []
+    roles: dict[str, dict[str, Any]] = validated["roles"]
+    rules: list[dict[str, Any]] = validated["rules"]
     normalized_base = base_url.rstrip("/") + "/"
 
     for idx, rule in enumerate(rules, start=1):
-        method = str(rule.get("method", "GET")).upper()
-        path = str(rule.get("path", "/"))
-        role_name = str(rule.get("role", "anonymous"))
-        expected = [int(code) for code in (rule.get("expected_statuses") or [401, 403])]
-        description = str(rule.get("description") or f"{role_name} access to {method} {path}")
-        severity_raw = str(rule.get("severity", "High"))
-        severity = Severity(severity_raw) if severity_raw in {s.value for s in Severity} else Severity.HIGH
-        cvss = float(rule.get("cvss_score", 7.5))
-
-        role_cfg = roles.get(role_name)
-        if role_cfg is None:
+        method: str = rule["method"]
+        if safe_methods_only and method in MUTATING_METHODS:
             continue
 
+        path: str = rule["path"]
+        role_name: str = rule["role"]
+        expected: list[int] = rule["expected_statuses"]
+        description: str = rule["description"]
+        severity: Severity = rule["severity"]
+        cvss: float = rule["cvss_score"]
+        follow_redirects: bool = rule["follow_redirects"]
+        json_body = rule["json_body"]
+
         target = urljoin(normalized_base, path.lstrip("/"))
-        headers = _build_auth_headers(role_cfg)
-        json_body = rule.get("json_body")
+        headers = _build_auth_headers(roles[role_name])
 
         try:
-            response = client.request(method, target, headers=headers, json=json_body)
+            response = client.request(
+                method,
+                target,
+                headers=headers,
+                json=json_body,
+                follow_redirects=follow_redirects,
+            )
         except httpx.HTTPError as exc:
             findings.append(
                 Finding(
@@ -78,6 +224,8 @@ def run_auth_matrix_checks(
             continue
 
         if response.status_code not in expected:
+            location = response.headers.get("location")
+            redirect_note = f" (Location: {location})" if location else ""
             findings.append(
                 Finding(
                     rule_id=f"AUTHZ-{idx:02d}",
@@ -87,10 +235,13 @@ def run_auth_matrix_checks(
                     cvss_score=cvss,
                     target=f"{method} {target}",
                     evidence=(
-                        f"Role `{role_name}` received HTTP {response.status_code}; "
+                        f"Role `{role_name}` received HTTP {response.status_code}{redirect_note}; "
                         f"expected one of {expected}."
                     ),
-                    remediation="Enforce server-side authentication and object/role ownership middleware before handler execution.",
+                    remediation=(
+                        "Enforce server-side authentication and object/role ownership middleware "
+                        "before handler execution."
+                    ),
                 )
             )
 

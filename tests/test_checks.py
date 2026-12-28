@@ -1,12 +1,14 @@
-"""Unit tests for ApiGuard security checks, policy verification, and reporting."""
+"""Unit tests for ApiGuard security checks, policy verification, CLI, and reporting."""
 
 from __future__ import annotations
 
 import base64
 import json
+import time
 from pathlib import Path
 
 import httpx
+import pytest
 from typer.testing import CliRunner
 
 from apiguard.checks import (
@@ -16,12 +18,13 @@ from apiguard.checks import (
     inspect_jwt_token,
     run_auth_matrix_checks,
 )
+from apiguard.checks.auth_matrix import load_policy_manifest, validate_policy_manifest
 from apiguard.cli import app
 from apiguard.models import AuditReport, Finding, Severity
 from apiguard.reporter import write_html_report, write_json_report
 
 
-def _b64json(data: dict[str, object]) -> str:
+def _b64json(data: object) -> str:
     raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
@@ -40,6 +43,24 @@ def test_security_headers_detects_missing_and_cookies() -> None:
     assert {"HDR-01", "HDR-02", "HDR-03", "HDR-04", "HDR-05", "HDR-06", "COOKIE-01"} <= rule_ids
 
 
+def test_security_headers_flags_weak_header_values_and_cookie_name_spoof() -> None:
+    response = httpx.Response(
+        200,
+        headers=[
+            ("content-security-policy", "default-src *; script-src 'unsafe-inline' 'unsafe-eval'"),
+            ("strict-transport-security", "max-age=0"),
+            ("x-content-type-options", "banana"),
+            ("x-frame-options", "ALLOWALL"),
+            ("referrer-policy", "no-referrer"),
+            ("set-cookie", "secure_httponly_samesite=abc; Path=/"),
+        ],
+        request=httpx.Request("GET", "https://api.example.com/"),
+    )
+    findings = check_security_headers(response)
+    rule_ids = {f.rule_id for f in findings}
+    assert {"HDR-01", "HDR-02", "HDR-03", "HDR-05", "COOKIE-01"} <= rule_ids
+
+
 def test_security_headers_accepts_csp_frame_ancestors_as_clickjacking_defense() -> None:
     response = httpx.Response(
         200,
@@ -55,7 +76,7 @@ def test_security_headers_accepts_csp_frame_ancestors_as_clickjacking_defense() 
     assert findings == []
 
 
-def test_cors_detects_arbitrary_origin_reflection_with_credentials() -> None:
+def test_cors_detects_arbitrary_and_null_origin_reflection() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         origin = request.headers.get("origin", "")
         return httpx.Response(
@@ -69,21 +90,24 @@ def test_cors_detects_arbitrary_origin_reflection_with_credentials() -> None:
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         findings = check_cors_policy(client, "https://api.example.com/")
 
-    assert len(findings) == 1
-    assert findings[0].rule_id == "CORS-01"
-    assert findings[0].severity == Severity.HIGH
+    assert [f.rule_id for f in findings] == ["CORS-01", "CORS-03"]
+    assert all(f.severity == Severity.HIGH for f in findings)
 
 
-def test_operational_exposure_ignores_spa_html_fallback() -> None:
+def test_operational_exposure_ignores_spa_fallback_and_detects_v2_swagger_and_env() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/metrics":
             return httpx.Response(200, headers={"content-type": "text/plain"}, text="# HELP http_requests_total")
+        if request.url.path == "/v2/swagger.json":
+            return httpx.Response(200, headers={"content-type": "application/json"}, json={"swagger": "2.0"})
+        if request.url.path == "/.env":
+            return httpx.Response(200, headers={"content-type": "text/plain"}, text="DB_PASSWORD=secret\n")
         return httpx.Response(200, headers={"content-type": "text/html"}, text="<html><app-root></app-root></html>")
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         findings = check_operational_exposure(client, "http://localhost:3000")
 
-    assert [f.rule_id for f in findings] == ["EXP-03"]
+    assert [f.rule_id for f in findings] == ["EXP-02", "EXP-03", "EXP-07"]
 
 
 def test_jwt_inspector_flags_alg_none_missing_exp_and_sensitive_claim() -> None:
@@ -99,28 +123,79 @@ def test_jwt_inspector_flags_alg_none_missing_exp_and_sensitive_claim() -> None:
     assert {"JWT-01", "JWT-03", "JWT-05"} <= rule_ids
 
 
-def test_auth_matrix_flags_unprotected_endpoint() -> None:
+def test_jwt_inspector_handles_expired_non_numeric_long_ttl_and_non_object_header() -> None:
+    now = 1_700_000_000.0
+    non_obj_token = ".".join([_b64json(["alg"]), _b64json({"sub": "1"}), "sig"])
+    assert [f.rule_id for f in inspect_jwt_token(non_obj_token, now=now)] == ["JWT-00"]
+
+    bad_exp_token = ".".join([_b64json({"alg": "RS256"}), _b64json({"exp": "never"}), "sig"])
+    assert [f.rule_id for f in inspect_jwt_token(bad_exp_token, now=now)] == ["JWT-03"]
+
+    expired_token = ".".join([_b64json({"alg": "RS256"}), _b64json({"exp": int(now - 60)}), "sig"])
+    assert [f.rule_id for f in inspect_jwt_token(expired_token, now=now)] == ["JWT-06"]
+
+    ten_year_no_iat = ".".join(
+        [_b64json({"alg": "RS256"}), _b64json({"exp": int(now + 10 * 365 * 86400)}), "sig"]
+    )
+    assert [f.rule_id for f in inspect_jwt_token(ten_year_no_iat, now=now)] == ["JWT-04"]
+
+
+def test_auth_matrix_does_not_follow_login_redirects_by_default() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/private":
-            return httpx.Response(200, json={"secret": True})
-        return httpx.Response(401)
+        if request.url.path == "/private":
+            return httpx.Response(302, headers={"location": "/login"})
+        return httpx.Response(200, text="Login page")
 
     policy = {
         "roles": {"anonymous": {}},
         "rules": [
             {
                 "method": "GET",
-                "path": "/api/private",
+                "path": "/private",
+                "role": "anonymous",
+                "expected_statuses": [302, 401, 403],
+            }
+        ],
+    }
+
+    with httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        findings = run_auth_matrix_checks(client, "https://api.example.com", policy)
+
+    assert findings == []
+
+
+def test_auth_matrix_flags_unprotected_endpoint_and_two_user_bola() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        auth = request.headers.get("authorization", "")
+        if request.url.path == "/rest/basket/1":
+            if not auth:
+                return httpx.Response(401)
+            # Vulnerable: returns 200 to both User A and User B (BOLA)
+            return httpx.Response(200, json={"basketId": 1})
+        return httpx.Response(403)
+
+    policy = {
+        "roles": {
+            "anonymous": {},
+            "user_a": {"bearer_token": "tok-a"},
+            "user_b": {"bearer_token": "tok-b"},
+        },
+        "rules": [
+            {
+                "method": "GET",
+                "path": "/rest/basket/1",
                 "role": "anonymous",
                 "expected_statuses": [401, 403],
-                "severity": "High",
-                "cvss_score": 8.2,
+                "severity": "critical",
+                "cvss_score": 9.1,
             },
             {
                 "method": "GET",
-                "path": "/api/secure",
-                "role": "anonymous",
+                "path": "/rest/basket/1",
+                "role": "user_b",
                 "expected_statuses": [401, 403],
+                "severity": "High",
+                "cvss_score": 8.1,
             },
         ],
     }
@@ -129,22 +204,67 @@ def test_auth_matrix_flags_unprotected_endpoint() -> None:
         findings = run_auth_matrix_checks(client, "https://api.example.com", policy)
 
     assert len(findings) == 1
-    assert findings[0].rule_id == "AUTHZ-01"
-    assert findings[0].cvss_score == 8.2
+    assert findings[0].rule_id == "AUTHZ-02"
+    assert findings[0].severity == Severity.HIGH
 
 
-def test_reporters_generate_valid_json_and_html(tmp_path: Path) -> None:
-    report = AuditReport(target_url="https://api.example.com")
+def test_policy_schema_validation_fails_hard_and_resolves_env_vars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(ValueError, match="Unknown top-level key"):
+        validate_policy_manifest({"roles": {"anonymous": {}}, "rule": []})
+
+    with pytest.raises(ValueError, match="undefined role 'anonymus'"):
+        validate_policy_manifest(
+            {
+                "roles": {"anonymous": {}},
+                "rules": [{"method": "GET", "path": "/x", "role": "anonymus", "expected_statuses": [401]}],
+            }
+        )
+
+    with pytest.raises(ValueError, match="Invalid severity"):
+        validate_policy_manifest(
+            {
+                "roles": {"anonymous": {}},
+                "rules": [{"method": "GET", "path": "/x", "role": "anonymous", "severity": "urgent"}],
+            }
+        )
+
+    parsed = validate_policy_manifest(
+        {
+            "roles": {"anonymous": {}},
+            "rules": [{"method": "GET", "path": "/x", "role": "anonymous", "severity": "critical"}],
+        }
+    )
+    assert parsed["rules"][0]["severity"] == Severity.CRITICAL
+
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(
+        'roles:\n  user_a:\n    bearer_token: "${APIGUARD_TEST_TOKEN}"\n'
+        'rules:\n  - method: GET\n    path: /x\n    role: user_a\n    expected_statuses: [403]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("APIGUARD_TEST_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="APIGUARD_TEST_TOKEN"):
+        load_policy_manifest(policy_file)
+
+    monkeypatch.setenv("APIGUARD_TEST_TOKEN", "secret-jwt-val")
+    loaded = load_policy_manifest(policy_file)
+    assert loaded["roles"]["user_a"]["bearer_token"] == "secret-jwt-val"
+
+
+def test_reporters_generate_valid_json_html_and_escape_rich_markup(tmp_path: Path) -> None:
+    report = AuditReport(target_url="https://api.example.com/[evil]")
     report.add(
         Finding(
-            rule_id="HDR-01",
-            title="Missing CSP",
+            rule_id="HDR-06",
+            title="Information Disclosure via `x-powered-by` Header",
             category="A05:2021",
             severity=Severity.MEDIUM,
             cvss_score=5.4,
-            target="https://api.example.com",
-            evidence="Header missing",
-            remediation="Add CSP",
+            target="https://api.example.com/[evil]",
+            evidence="x-powered-by: [/x] [bold red]boom[/]",
+            remediation="Suppress header",
         )
     )
     json_path = tmp_path / "report.json"
@@ -155,19 +275,132 @@ def test_reporters_generate_valid_json_and_html(tmp_path: Path) -> None:
     parsed = json.loads(json_path.read_text(encoding="utf-8"))
     assert parsed["summary"]["total"] == 1
     assert parsed["summary"]["by_severity"]["Medium"] == 1
-    assert "Missing CSP" in html_path.read_text(encoding="utf-8")
+    assert "[/x]" in html_path.read_text(encoding="utf-8")
+
+    # Ensure Rich console printer does not raise MarkupError on [/x]
+    from io import StringIO
+
+    from rich.console import Console
+
+    from apiguard.reporter import print_console_report
+
+    buf = StringIO()
+    print_console_report(report, console=Console(file=buf, force_terminal=False, width=120))
+    assert "[/x]" in buf.getvalue()
 
 
-def test_cli_inspect_jwt_command() -> None:
-    token = ".".join([_b64json({"alg": "HS256"}), _b64json({"sub": "1", "iat": 100, "exp": 200}), "sig"])
+def test_cli_audit_fail_on_case_insensitive_and_connectivity_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(
+        "roles:\n  anonymous: {}\nrules:\n  - method: GET\n    path: /boom\n    role: anonymous\n"
+        "    expected_statuses: [401]\n    severity: High\n",
+        encoding="utf-8",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/boom":
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(
+            200,
+            headers={
+                "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+                "x-content-type-options": "nosniff",
+                "strict-transport-security": "max-age=31536000",
+                "referrer-policy": "no-referrer",
+                "x-powered-by": "[/x]",
+            },
+        )
+
+    real_client = httpx.Client
+
+    def patched_client(*args: object, **kwargs: object) -> httpx.Client:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("apiguard.cli.httpx.Client", patched_client)
     runner = CliRunner()
-    result = runner.invoke(app, ["inspect-jwt", token])
+    json_out = tmp_path / "out.json"
+
+    # Connectivity error with --fail-on high must NOT pass green (exits 2)
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "https://api.example.com",
+            "--policy",
+            str(policy_file),
+            "--json-out",
+            str(json_out),
+            "--fail-on",
+            "high",
+        ],
+    )
+    assert result.exit_code == 2
+    assert json_out.exists()
+
+
+def test_cli_fail_on_gate_triggers_exit_1_and_safe_methods_skips_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(
+        "roles:\n  anonymous: {}\nrules:\n"
+        "  - method: DELETE\n    path: /api/admin/1\n    role: anonymous\n    expected_statuses: [403]\n    severity: Critical\n"
+        "  - method: GET\n    path: /api/secret\n    role: anonymous\n    expected_statuses: [403]\n    severity: Critical\n",
+        encoding="utf-8",
+    )
+
+    seen_methods: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_methods.append(f"{request.method} {request.url.path}")
+        if request.url.path == "/api/secret":
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(
+            200,
+            headers={
+                "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+                "x-content-type-options": "nosniff",
+                "strict-transport-security": "max-age=31536000",
+                "referrer-policy": "no-referrer",
+            },
+        )
+
+    real_client = httpx.Client
+
+    def patched_client(*args: object, **kwargs: object) -> httpx.Client:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("apiguard.cli.httpx.Client", patched_client)
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "https://api.example.com",
+            "--policy",
+            str(policy_file),
+            "--safe-methods-only",
+            "--fail-on",
+            "critical",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "DELETE /api/admin/1" not in seen_methods
+    assert "GET /api/secret" in seen_methods
+
+
+def test_cli_inspect_jwt_stdin_and_version_flag() -> None:
+    future_exp = int(time.time()) + 3600
+    token = ".".join([_b64json({"alg": "HS256"}), _b64json({"sub": "1", "iat": int(time.time()), "exp": future_exp}), "sig"])
+    runner = CliRunner()
+    result = runner.invoke(app, ["inspect-jwt", "-"], input=token)
     assert result.exit_code == 0
     assert "ApiGuard Audit Summary" in result.stdout
 
-
-def test_cli_version_flag() -> None:
-    runner = CliRunner()
-    result = runner.invoke(app, ["--version"])
-    assert result.exit_code == 0
-    assert "ApiGuard v" in result.stdout
+    version_res = runner.invoke(app, ["--version"])
+    assert version_res.exit_code == 0
+    assert "ApiGuard v" in version_res.stdout

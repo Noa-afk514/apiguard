@@ -32,17 +32,21 @@ jobs:
           python -m pip install --upgrade pip
           pip install .
 
-      - name: Start ephemeral OWASP Juice Shop container (when target_url is blank)
+      - name: Start ephemeral OWASP Juice Shop & provision two test users
         if: inputs.target_url == ''
         run: |
           docker run -d --rm --name juice-shop -p 3000:3000 bkimminich/juice-shop:latest
           python - <<'EOF'
+          import json
+          import os
           import time
           import urllib.request
+          from pathlib import Path
 
+          base = "http://127.0.0.1:3000"
           for _ in range(45):
               try:
-                  with urllib.request.urlopen("http://127.0.0.1:3000", timeout=2) as r:
+                  with urllib.request.urlopen(base, timeout=2) as r:
                       if r.status == 200:
                           print("OWASP Juice Shop is ready on http://127.0.0.1:3000")
                           break
@@ -50,9 +54,47 @@ jobs:
                   time.sleep(2)
           else:
               raise SystemExit("Timed out waiting for Juice Shop")
+
+          def register_and_login(email: str, password: str) -> str:
+              reg_payload = json.dumps({
+                  "email": email,
+                  "password": password,
+                  "passwordRepeat": password,
+                  "securityQuestion": {"id": 1, "question": "Your eldest siblings middle name?", "answer": "test"},
+                  "securityAnswer": "test",
+              }).encode("utf-8")
+              req = urllib.request.Request(
+                  f"{base}/api/Users/",
+                  data=reg_payload,
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              try:
+                  urllib.request.urlopen(req, timeout=5)
+              except Exception:
+                  pass
+
+              login_payload = json.dumps({"email": email, "password": password}).encode("utf-8")
+              login_req = urllib.request.Request(
+                  f"{base}/rest/user/login",
+                  data=login_payload,
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(login_req, timeout=5) as resp:
+                  body = json.loads(resp.read().decode("utf-8"))
+              return body["authentication"]["token"]
+
+          user_a_token = register_and_login("usera@apiguard.local", "ApiGuardTest!2026A")
+          user_b_token = register_and_login("userb@apiguard.local", "ApiGuardTest!2026B")
+
+          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env_file:
+              env_file.write(f"USER_A_TOKEN={user_a_token}\n")
+              env_file.write(f"USER_B_TOKEN={user_b_token}\n")
+          print("Provisioned two test users for cross-user BOLA verification.")
           EOF
 
-      - name: Run ApiGuard Security & Policy Audit
+      - name: Run ApiGuard Security & Two-User BOLA Policy Audit
         id: audit
         env:
           INPUT_TARGET_URL: ${{ inputs.target_url }}
@@ -72,14 +114,18 @@ jobs:
           fi
           status=$?
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
-          echo "ApiGuard exited with code $status (1 = CI severity gate triggered)"
+          echo "ApiGuard exited with code $status"
+          if [ "$status" -ge 2 ]; then
+            echo "Execution, connectivity, or schema error (exit code $status)"
+            exit "$status"
+          fi
           if [ "${{ inputs.fail_on_findings }}" = "true" ] && [ "$status" -ne 0 ]; then
             exit "$status"
           fi
 
       - name: Run Offline JWT Hygiene Linter Demo
         run: |
-          apiguard inspect-jwt "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxMDAxIiwicm9sZSI6ImFkbWluIiwicGFzc3dvcmQiOiJzZWNyZXQifQ."
+          printf '%s' "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxMDAxIiwicm9sZSI6ImFkbWluIiwicGFzc3dvcmQiOiJzZWNyZXQifQ." | apiguard inspect-jwt -
 
       - name: Publish Audit Summary to Job Summary
         if: always()
@@ -108,7 +154,7 @@ jobs:
               f"Medium: {counts['Medium']}, Low: {counts['Low']}, Info: {counts['Info']})",
               f"- **CI Gate (`--fail-on High`):** Exit code `{exit_code}`",
               "",
-              "| Rule | Severity | CVSS | Finding |",
+              "| Rule | Severity | Score | Finding |",
               "| :--- | :--- | ---: | :--- |",
           ]
           for f in data["findings"]:

@@ -1,0 +1,30 @@
+# Baseline Unauthenticated Authorization Policy (no runtime tokens required)
+# Useful for quick smoke checks before configuring multi-user BOLA tokens.
+
+roles:
+  anonymous: {}
+
+rules:
+  - method: GET
+    path: /rest/basket/1
+    role: anonymous
+    expected_statuses: [401, 403]
+    severity: High
+    cvss_score: 7.5
+    description: Unauthenticated access to customer basket endpoint
+
+  - method: GET
+    path: /api/Users
+    role: anonymous
+    expected_statuses: [401, 403]
+    severity: High
+    cvss_score: 7.5
+    description: Unauthenticated listing of user accounts
+
+  - method: GET
+    path: /api/Complaints
+    role: anonymous
+    expected_statuses: [401, 403]
+    severity: Medium
+    cvss_score: 5.3
+    description: Unauthenticated access to customer complaints
