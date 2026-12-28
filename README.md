@@ -5,13 +5,14 @@
 **Shift-Left REST API Security Posture, Authorization Policy (BOLA/BFLA) & JWT Auditor**
 
 [![CI](https://github.com/Noa-afk514/apiguard/actions/workflows/ci.yml/badge.svg)](https://github.com/Noa-afk514/apiguard/actions/workflows/ci.yml)
+[![Live Demo Audit](https://github.com/Noa-afk514/apiguard/actions/workflows/live-demo-audit.yml/badge.svg)](https://github.com/Noa-afk514/apiguard/actions/workflows/live-demo-audit.yml)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![Ruff](https://img.shields.io/badge/Linter-Ruff-D7FF64?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E)](./LICENSE)
 
 *Deterministic API security verification, multi-role RBAC/IDOR policy enforcement, and offline JWT hygiene linting — built to run in sub-second CI/CD quality gates.*
 
-[Quick Start](#quick-start) · [How It Works](#architecture--5-phase-pipeline) · [Rule Reference](#rule-reference) · [Policy Manifest](#declarative-rbac--bola-policy-manifest) · [CI/CD Gate](#cicd-integration-github-actions)
+[Quick Start](#quick-start) · [Live Demo](#visual-output-live-audit-on-swagger-petstore-sandbox) · [How It Works](#architecture--5-phase-pipeline) · [Rule Reference](#rule-reference) · [Policy Manifest](#declarative-rbac--bola-policy-manifest) · [CI/CD Gate](#cicd-integration-github-actions)
 
 </div>
 
@@ -104,8 +105,10 @@ python -m pip install -e ".[dev]"   # use `python -m pip install .` for CLI-only
 ### 1. Audit an API Target
 
 ```bash
-# Quick posture audit (headers, cookies, CORS, exposed paths)
-apiguard audit https://your-api.example.com
+# Quick HTTPS posture audit (e.g. Swagger Petstore public sandbox)
+apiguard audit https://petstore.swagger.io \
+  --json-out reports/petstore-audit.json \
+  --html-out reports/petstore-audit.html
 
 # Full audit with RBAC/BOLA policy manifest, JSON/HTML reports, and CI gate
 apiguard audit http://127.0.0.1:3000 \
@@ -246,7 +249,9 @@ rules:
 
 ## CI/CD Integration (GitHub Actions)
 
-Drop ApiGuard into a staging or PR smoke-test workflow to fail builds on `High`/`Critical` regressions and archive HTML/JSON evidence:
+You can try ApiGuard directly in GitHub Actions using the included [`live-demo-audit.yml`](.github/workflows/live-demo-audit.yml) workflow (**Actions → Live Demo Audit → Run workflow** with an optional `target_url` or an ephemeral OWASP Juice Shop container, publishing a Job Summary table and downloadable HTML/JSON artifacts).
+
+To add ApiGuard as a pull-request quality gate in your own repository:
 
 ```yaml
 name: API Security Gate
@@ -282,7 +287,7 @@ jobs:
 apiguard/
 ├── .github/workflows/
 │   ├── ci.yml                      # Automated Ruff lint + pytest CI pipeline
-│   └── live-demo-audit.yml         # Manual CI demo scanning an OWASP Juice Shop container
+│   └── live-demo-audit.yml         # Manual CI demo (OWASP Juice Shop container or custom URL)
 ├── docs/screenshots/               # Live CLI, JWT linter & HTML report screenshots
 ├── examples/juice-shop-policy.yaml # Declarative RBAC/BOLA policy manifest
 ├── samples/                        # Verified JSON & HTML sample outputs
