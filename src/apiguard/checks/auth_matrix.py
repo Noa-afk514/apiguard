@@ -11,7 +11,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 import yaml
 
-from apiguard.models import Finding, Severity
+from apiguard.models import Finding, Severity, is_incomplete_http_status
 
 ALLOWED_TOP_KEYS = {"roles", "rules"}
 ALLOWED_RULE_KEYS = {
@@ -376,7 +376,7 @@ def run_auth_matrix_checks(
                         ),
                     )
                 )
-            elif response.status_code == 429 or 500 <= response.status_code <= 599:
+            elif is_incomplete_http_status(response.status_code):
                 findings.append(
                     Finding(
                         rule_id=f"AUTHZ-ERR-{idx:02d}",
@@ -392,6 +392,28 @@ def run_auth_matrix_checks(
                         remediation=(
                             "Resolve server errors or rate limiting (HTTP 429/5xx) on the target "
                             "before trusting authorization results."
+                        ),
+                    )
+                )
+            elif 300 <= response.status_code <= 399:
+                findings.append(
+                    Finding(
+                        rule_id=f"AUTHZ-WARN-{idx:02d}",
+                        title=(
+                            f"Unexpected Redirect (HTTP {response.status_code}) "
+                            f"During Authorization Check: {description}"
+                        ),
+                        category="RedirectWarning",
+                        severity=Severity.INFO,
+                        cvss_score=0.0,
+                        target=f"{method} {target}",
+                        evidence=(
+                            f"Role `{role_name}` received HTTP {response.status_code}{redirect_note}; "
+                            f"expected one of {expected}. Unexpected redirects leave access unverified."
+                        ),
+                        remediation=(
+                            "Verify the redirect target (e.g., login page) and list the redirect "
+                            "status in `expected_statuses` or enable `follow_redirects: true`."
                         ),
                     )
                 )

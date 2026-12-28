@@ -78,9 +78,9 @@ class AuditReport:
         self.findings.extend(findings)
 
     def has_execution_errors(self) -> bool:
-        """Return True if any probe failed to execute, hit 429/5xx, or failed a positive control."""
+        """Return True if any probe failed, hit 429/5xx, redirected unexpectedly, or failed control."""
         return any(
-            f.category in {"Connectivity", "ControlFailure", "ExecutionError"}
+            f.category in {"Connectivity", "ControlFailure", "ExecutionError", "RedirectWarning"}
             for f in self.findings
         )
 

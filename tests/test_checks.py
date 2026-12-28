@@ -736,6 +736,69 @@ def test_rule_type_bola_bfla_auth_sets_category_and_rejects_invalid() -> None:
         )
 
 
+def test_unexpected_3xx_is_warning_and_incomplete_while_expected_3xx_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path in {"/private", "/expected-redir"}:
+            return httpx.Response(302, headers={"location": "/login"})
+        if request.url.path == "/":
+            return httpx.Response(
+                200,
+                headers={
+                    "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+                    "x-content-type-options": "nosniff",
+                    "strict-transport-security": "max-age=31536000",
+                    "referrer-policy": "no-referrer",
+                },
+            )
+        return httpx.Response(404)
+
+    policy_pass = {
+        "roles": {"anonymous": {}},
+        "rules": [{"method": "GET", "path": "/expected-redir", "role": "anonymous", "expected_statuses": [302, 401, 403]}],
+    }
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert run_auth_matrix_checks(client, "https://api.example.com", policy_pass) == []
+
+    policy_file = tmp_path / "redir-warn.yaml"
+    policy_file.write_text(
+        "roles:\n  anonymous: {}\nrules:\n"
+        "  - method: GET\n    path: /private\n    role: anonymous\n"
+        "    expected_statuses: [401, 403]\n    severity: High\n",
+        encoding="utf-8",
+    )
+
+    real_client = httpx.Client
+
+    def patched_client(*args: object, **kwargs: object) -> httpx.Client:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("apiguard.cli.httpx.Client", patched_client)
+    json_out = tmp_path / "redir-warn.json"
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "https://api.example.com",
+            "--policy",
+            str(policy_file),
+            "--json-out",
+            str(json_out),
+            "--fail-on",
+            "High",
+        ],
+    )
+    assert result.exit_code == 2
+    parsed = json.loads(json_out.read_text(encoding="utf-8"))
+    assert parsed["summary"]["audit_incomplete"] is True
+    assert parsed["summary"]["by_severity"]["High"] == 0
+    assert parsed["findings"][0]["rule_id"] == "AUTHZ-WARN-01"
+    assert parsed["findings"][0]["severity"] == "Info"
+
+
 def test_cli_inspect_jwt_stdin_and_version_flag() -> None:
     future_exp = int(time.time()) + 3600
     token = ".".join([_b64json({"alg": "HS256"}), _b64json({"sub": "1", "iat": int(time.time()), "exp": future_exp}), "sig"])
