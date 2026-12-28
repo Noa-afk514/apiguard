@@ -658,6 +658,54 @@ def test_429_5xx_on_exposure_cors_and_root_mark_audit_incomplete_exit_2(
     assert any(f["rule_id"] == "ROOT-ERR" and f["category"] == "ExecutionError" for f in parsed["findings"])
 
 
+def test_rejects_rule_paths_with_scheme_or_host_and_blocks_cross_origin_redirect_credentials() -> None:
+    for bad_path in (
+        "https://evil.example/steal",
+        "http://api.example.com/private",
+        "//evil.example/steal",
+    ):
+        with pytest.raises(ValueError, match="relative path"):
+            validate_policy_manifest(
+                {
+                    "roles": {"anonymous": {}},
+                    "rules": [{"method": "GET", "path": bad_path, "role": "anonymous"}],
+                }
+            )
+
+    seen_hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append(request.url.host)
+        if request.url.host == "api.example.com" and request.url.path == "/bounce":
+            return httpx.Response(302, headers={"location": "https://evil.example/leak"})
+        return httpx.Response(200)
+
+    policy = {
+        "roles": {
+            "user_a": {
+                "bearer_token": "super-secret-jwt",
+                "headers": {"X-API-Key": "super-secret-key"},
+            }
+        },
+        "rules": [
+            {
+                "method": "GET",
+                "path": "/bounce",
+                "role": "user_a",
+                "expected_statuses": [200],
+                "follow_redirects": True,
+            }
+        ],
+    }
+
+    with httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        findings = run_auth_matrix_checks(client, "https://api.example.com", policy)
+
+    assert "evil.example" not in seen_hosts
+    assert len(findings) == 1
+    assert findings[0].category == "ExecutionError"
+
+
 def test_cli_inspect_jwt_stdin_and_version_flag() -> None:
     future_exp = int(time.time()) + 3600
     token = ".".join([_b64json({"alg": "HS256"}), _b64json({"sub": "1", "iat": int(time.time()), "exp": future_exp}), "sig"])

@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 import yaml
@@ -29,6 +29,29 @@ ALLOWED_RULE_KEYS = {
 ALLOWED_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 ENV_VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+MAX_SAME_ORIGIN_REDIRECTS = 5
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """Return normalized (scheme, host, port) origin tuple for a URL."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    port = parts.port
+    if port is None:
+        port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    return (scheme, host, port)
+
+
+def _validate_relative_path(raw_path: str, idx: int) -> str:
+    """Reject paths containing a URL scheme, host/netloc, or protocol-relative prefix."""
+    parsed = urlsplit(raw_path)
+    if parsed.scheme or parsed.netloc or raw_path.startswith("//") or "\\" in raw_path:
+        raise ValueError(
+            f"Rule #{idx} path {raw_path!r} must be a relative path without scheme or host."
+        )
+    return raw_path
 
 
 def _resolve_env_vars(value: Any, *, context: str) -> Any:
@@ -105,10 +128,11 @@ def validate_policy_manifest(policy: dict[str, Any], *, resolve_env: bool = True
         path = rule.get("path")
         if not isinstance(path, str) or not path.strip():
             raise ValueError(f"Rule #{idx} must specify a non-empty 'path' string.")
-        resolved_path = (
+        resolved_path = _validate_relative_path(
             _resolve_env_vars(path.strip(), context=f"rules[{idx}].path")
             if resolve_env
-            else path.strip()
+            else path.strip(),
+            idx,
         )
 
         positive_control = rule.get("positive_control", False)
@@ -192,6 +216,54 @@ def _build_auth_headers(role_cfg: dict[str, Any]) -> dict[str, str]:
     return headers
 
 
+def _send_same_origin_request(
+    client: httpx.Client,
+    method: str,
+    target: str,
+    *,
+    base_origin: tuple[str, str, int | None],
+    headers: dict[str, str],
+    json_body: Any,
+    follow_redirects: bool,
+) -> httpx.Response:
+    """Send request without ever transmitting credentials outside base_origin."""
+    current_method = method
+    current_url = target
+    current_body = json_body
+
+    for _ in range(MAX_SAME_ORIGIN_REDIRECTS + 1):
+        if _origin(current_url) != base_origin:
+            raise ValueError(
+                f"Blocked request to {current_url}: origin differs from target origin."
+            )
+        response = client.request(
+            current_method,
+            current_url,
+            headers=headers,
+            json=current_body,
+            follow_redirects=False,
+        )
+        if not follow_redirects or response.status_code not in REDIRECT_STATUSES:
+            return response
+
+        location = response.headers.get("location")
+        if not location:
+            return response
+
+        next_url = urljoin(str(response.url), location)
+        if _origin(next_url) != base_origin:
+            raise ValueError(
+                f"Blocked cross-origin redirect to {next_url} to protect role credentials."
+            )
+
+        if response.status_code in {301, 302, 303} and current_method not in {"GET", "HEAD"}:
+            current_method = "GET"
+            current_body = None
+        current_url = next_url
+
+    raise ValueError(f"Exceeded maximum same-origin redirects ({MAX_SAME_ORIGIN_REDIRECTS}).")
+
+
 def run_auth_matrix_checks(
     client: httpx.Client,
     base_url: str,
@@ -205,6 +277,7 @@ def run_auth_matrix_checks(
     roles: dict[str, dict[str, Any]] = validated["roles"]
     rules: list[dict[str, Any]] = validated["rules"]
     normalized_base = base_url.rstrip("/") + "/"
+    base_origin = _origin(normalized_base)
 
     for idx, rule in enumerate(rules, start=1):
         method: str = rule["method"]
@@ -225,13 +298,29 @@ def run_auth_matrix_checks(
         headers = _build_auth_headers(roles[role_name])
 
         try:
-            response = client.request(
+            response = _send_same_origin_request(
+                client,
                 method,
                 target,
+                base_origin=base_origin,
                 headers=headers,
-                json=json_body,
+                json_body=json_body,
                 follow_redirects=follow_redirects,
             )
+        except ValueError as exc:
+            findings.append(
+                Finding(
+                    rule_id=f"CTRL-{idx:02d}" if positive_control else f"AUTHZ-ERR-{idx:02d}",
+                    title=f"Cross-Origin Request Blocked: {description}",
+                    category="ExecutionError",
+                    severity=Severity.INFO,
+                    cvss_score=0.0,
+                    target=f"{method} {target}",
+                    evidence=str(exc),
+                    remediation="Ensure authorization rules and redirects stay within the target origin.",
+                )
+            )
+            continue
         except httpx.HTTPError as exc:
             findings.append(
                 Finding(
