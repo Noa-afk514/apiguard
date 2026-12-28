@@ -1,17 +1,39 @@
 {
   "target_url": "http://127.0.0.1:3000",
-  "generated_at": "2026-12-22T04:56:30.144824+00:00",
+  "generated_at": "2026-12-28T05:56:33.461173+00:00",
   "summary": {
-    "total": 10,
+    "total": 12,
+    "audit_incomplete": false,
+    "has_execution_errors": false,
     "by_severity": {
       "Critical": 0,
-      "High": 3,
+      "High": 5,
       "Medium": 2,
       "Low": 3,
       "Info": 2
     }
   },
   "findings": [
+    {
+      "rule_id": "AUTHZ-06",
+      "title": "Authorization Policy Violation: Cross-user BOLA: User A must not read User B's basket (/rest/basket/7)",
+      "category": "A01:2021 Broken Access Control / API1:2023 BOLA",
+      "severity": "High",
+      "cvss_score": 8.1,
+      "target": "GET http://127.0.0.1:3000/rest/basket/7",
+      "evidence": "Role `user_a` received HTTP 200; expected one of [401, 403].",
+      "remediation": "Enforce server-side authentication and object/role ownership middleware before handler execution."
+    },
+    {
+      "rule_id": "AUTHZ-07",
+      "title": "Authorization Policy Violation: Cross-user BOLA: User B must not read User A's basket (/rest/basket/6)",
+      "category": "A01:2021 Broken Access Control / API1:2023 BOLA",
+      "severity": "High",
+      "cvss_score": 8.1,
+      "target": "GET http://127.0.0.1:3000/rest/basket/6",
+      "evidence": "Role `user_b` received HTTP 200; expected one of [401, 403].",
+      "remediation": "Enforce server-side authentication and object/role ownership middleware before handler execution."
+    },
     {
       "rule_id": "EXP-04",
       "title": "Unauthenticated Sensitive File Directory Exposed (`/ftp`)",
@@ -39,7 +61,7 @@
       "severity": "High",
       "cvss_score": 7.5,
       "target": "http://127.0.0.1:3000/support/logs",
-      "evidence": "GET http://127.0.0.1:3000/support/logs returned HTTP 200 (text/html; charset=utf-8, 8892 bytes).",
+      "evidence": "GET http://127.0.0.1:3000/support/logs returned HTTP 200 (text/html; charset=utf-8, 8891 bytes).",
       "remediation": "Store logs outside the web root and require admin authentication for log access."
     },
     {
@@ -59,7 +81,7 @@
       "severity": "Medium",
       "cvss_score": 5.3,
       "target": "http://127.0.0.1:3000/metrics",
-      "evidence": "GET http://127.0.0.1:3000/metrics returned HTTP 200 (text/plain; version=0.0.4; charset=utf-8, 25196 bytes).",
+      "evidence": "GET http://127.0.0.1:3000/metrics returned HTTP 200 (text/plain; version=0.0.4; charset=utf-8, 13859 bytes).",
       "remediation": "Bind `/metrics` to an internal management interface or enforce authentication/IP allowlisting."
     },
     {

@@ -27,13 +27,13 @@
 <body>
   <div class="wrap">
     <h1>ApiGuard Security &amp; Policy Audit Report</h1>
-    <div class="meta"><strong>Target:</strong> <code>http://127.0.0.1:3000</code> &nbsp;|&nbsp; <strong>Generated:</strong> 2026-12-22T04:56:30.144824+00:00</div>
+    <div class="meta"><strong>Target:</strong> <code>http://127.0.0.1:3000</code> &nbsp;|&nbsp; <strong>Generated:</strong> 2026-12-28T05:56:33.461173+00:00</div>
     <div class="kpis">
-      <div class="kpi"><div class="num">10</div><div class="lbl">Total</div></div>
+      <div class="kpi"><div class="num">12</div><div class="lbl">Total</div></div>
       
       <div class="kpi"><div class="num">0</div><div class="lbl">Critical</div></div>
       
-      <div class="kpi"><div class="num">3</div><div class="lbl">High</div></div>
+      <div class="kpi"><div class="num">5</div><div class="lbl">High</div></div>
       
       <div class="kpi"><div class="num">2</div><div class="lbl">Medium</div></div>
       
@@ -54,6 +54,24 @@
         </tr>
       </thead>
       <tbody>
+        
+        <tr>
+          <td><code>AUTHZ-06</code></td>
+          <td><span class="badge High">High</span></td>
+          <td>8.1</td>
+          <td><strong>Authorization Policy Violation: Cross-user BOLA: User A must not read User B&#39;s basket (/rest/basket/7)</strong><br /><small>A01:2021 Broken Access Control / API1:2023 BOLA</small></td>
+          <td><code>Role `user_a` received HTTP 200; expected one of [401, 403].</code></td>
+          <td>Enforce server-side authentication and object/role ownership middleware before handler execution.</td>
+        </tr>
+        
+        <tr>
+          <td><code>AUTHZ-07</code></td>
+          <td><span class="badge High">High</span></td>
+          <td>8.1</td>
+          <td><strong>Authorization Policy Violation: Cross-user BOLA: User B must not read User A&#39;s basket (/rest/basket/6)</strong><br /><small>A01:2021 Broken Access Control / API1:2023 BOLA</small></td>
+          <td><code>Role `user_b` received HTTP 200; expected one of [401, 403].</code></td>
+          <td>Enforce server-side authentication and object/role ownership middleware before handler execution.</td>
+        </tr>
         
         <tr>
           <td><code>EXP-04</code></td>
@@ -78,7 +96,7 @@
           <td><span class="badge High">High</span></td>
           <td>7.5</td>
           <td><strong>Unauthenticated Application Logs Directory Exposed (`/support/logs`)</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
-          <td><code>GET http://127.0.0.1:3000/support/logs returned HTTP 200 (text/html; charset=utf-8, 8892 bytes).</code></td>
+          <td><code>GET http://127.0.0.1:3000/support/logs returned HTTP 200 (text/html; charset=utf-8, 8891 bytes).</code></td>
           <td>Store logs outside the web root and require admin authentication for log access.</td>
         </tr>
         
@@ -96,7 +114,7 @@
           <td><span class="badge Medium">Medium</span></td>
           <td>5.3</td>
           <td><strong>Unauthenticated Prometheus Metrics Endpoint Exposed</strong><br /><small>A05:2021 Security Misconfiguration</small></td>
-          <td><code>GET http://127.0.0.1:3000/metrics returned HTTP 200 (text/plain; version=0.0.4; charset=utf-8, 25196 bytes).</code></td>
+          <td><code>GET http://127.0.0.1:3000/metrics returned HTTP 200 (text/plain; version=0.0.4; charset=utf-8, 13859 bytes).</code></td>
           <td>Bind `/metrics` to an internal management interface or enforce authentication/IP allowlisting.</td>
         </tr>
         
