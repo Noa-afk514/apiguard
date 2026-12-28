@@ -143,7 +143,19 @@ def check_operational_exposure(client: httpx.Client, base_url: str) -> list[Find
         target = urljoin(normalized_base, path.lstrip("/"))
         try:
             response = client.get(target, follow_redirects=True)
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            findings.append(
+                Finding(
+                    rule_id="EXP-ERR",
+                    title=f"Exposure Probe Failed ({path})",
+                    category="Connectivity",
+                    severity=Severity.INFO,
+                    cvss_score=0.0,
+                    target=target,
+                    evidence=str(exc),
+                    remediation="Ensure target endpoint is reachable; partial exposure scans are marked incomplete.",
+                )
+            )
             continue
 
         if response.status_code != 200:

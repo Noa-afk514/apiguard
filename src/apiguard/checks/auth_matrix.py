@@ -24,6 +24,7 @@ ALLOWED_RULE_KEYS = {
     "description",
     "json_body",
     "follow_redirects",
+    "positive_control",
 }
 ALLOWED_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -104,6 +105,15 @@ def validate_policy_manifest(policy: dict[str, Any], *, resolve_env: bool = True
         path = rule.get("path")
         if not isinstance(path, str) or not path.strip():
             raise ValueError(f"Rule #{idx} must specify a non-empty 'path' string.")
+        resolved_path = (
+            _resolve_env_vars(path.strip(), context=f"rules[{idx}].path")
+            if resolve_env
+            else path.strip()
+        )
+
+        positive_control = rule.get("positive_control", False)
+        if not isinstance(positive_control, bool):
+            raise TypeError(f"Rule #{idx} 'positive_control' must be a boolean.")
 
         role_name = rule.get("role", "anonymous")
         if not isinstance(role_name, str) or role_name not in validated_roles:
@@ -133,17 +143,25 @@ def validate_policy_manifest(policy: dict[str, Any], *, resolve_env: bool = True
         if not (0.0 <= cvss <= 10.0):
             raise ValueError(f"Rule #{idx} 'cvss_score' must be between 0.0 and 10.0.")
 
+        raw_description = str(rule.get("description") or f"{role_name} access to {method} {resolved_path}")
+        resolved_description = (
+            _resolve_env_vars(raw_description, context=f"rules[{idx}].description")
+            if resolve_env
+            else raw_description
+        )
+
         validated_rules.append(
             {
                 "method": method,
-                "path": path.strip(),
+                "path": resolved_path,
                 "role": role_name,
                 "expected_statuses": expected,
                 "severity": severity,
                 "cvss_score": cvss,
-                "description": str(rule.get("description") or f"{role_name} access to {method} {path}"),
+                "description": resolved_description,
                 "json_body": rule.get("json_body"),
                 "follow_redirects": bool(rule.get("follow_redirects", False)),
+                "positive_control": positive_control,
             }
         )
 
@@ -195,6 +213,7 @@ def run_auth_matrix_checks(
         severity: Severity = rule["severity"]
         cvss: float = rule["cvss_score"]
         follow_redirects: bool = rule["follow_redirects"]
+        positive_control: bool = rule["positive_control"]
         json_body = rule["json_body"]
 
         target = urljoin(normalized_base, path.lstrip("/"))
@@ -211,7 +230,7 @@ def run_auth_matrix_checks(
         except httpx.HTTPError as exc:
             findings.append(
                 Finding(
-                    rule_id=f"AUTHZ-{idx:02d}",
+                    rule_id=f"CTRL-{idx:02d}" if positive_control else f"AUTHZ-{idx:02d}",
                     title=f"Policy Check Connection Error: {description}",
                     category="Connectivity",
                     severity=Severity.INFO,
@@ -226,23 +245,43 @@ def run_auth_matrix_checks(
         if response.status_code not in expected:
             location = response.headers.get("location")
             redirect_note = f" (Location: {location})" if location else ""
-            findings.append(
-                Finding(
-                    rule_id=f"AUTHZ-{idx:02d}",
-                    title=f"Authorization Policy Violation: {description}",
-                    category="A01:2021 Broken Access Control / API1:2023 BOLA",
-                    severity=severity,
-                    cvss_score=cvss,
-                    target=f"{method} {target}",
-                    evidence=(
-                        f"Role `{role_name}` received HTTP {response.status_code}{redirect_note}; "
-                        f"expected one of {expected}."
-                    ),
-                    remediation=(
-                        "Enforce server-side authentication and object/role ownership middleware "
-                        "before handler execution."
-                    ),
+            if positive_control:
+                findings.append(
+                    Finding(
+                        rule_id=f"CTRL-{idx:02d}",
+                        title=f"Positive Control Failed: {description}",
+                        category="ControlFailure",
+                        severity=Severity.INFO,
+                        cvss_score=0.0,
+                        target=f"{method} {target}",
+                        evidence=(
+                            f"Positive control for role `{role_name}` received HTTP "
+                            f"{response.status_code}{redirect_note}; expected one of {expected}."
+                        ),
+                        remediation=(
+                            "Verify test user credentials, session tokens, and resource IDs; "
+                            "BOLA checks cannot be trusted when positive controls fail."
+                        ),
+                    )
                 )
-            )
+            else:
+                findings.append(
+                    Finding(
+                        rule_id=f"AUTHZ-{idx:02d}",
+                        title=f"Authorization Policy Violation: {description}",
+                        category="A01:2021 Broken Access Control / API1:2023 BOLA",
+                        severity=severity,
+                        cvss_score=cvss,
+                        target=f"{method} {target}",
+                        evidence=(
+                            f"Role `{role_name}` received HTTP {response.status_code}{redirect_note}; "
+                            f"expected one of {expected}."
+                        ),
+                        remediation=(
+                            "Enforce server-side authentication and object/role ownership middleware "
+                            "before handler execution."
+                        ),
+                    )
+                )
 
     return findings

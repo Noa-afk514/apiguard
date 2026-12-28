@@ -113,6 +113,8 @@ apiguard audit https://petstore.swagger.io \
 # Full audit with two-user BOLA policy manifest, JSON/HTML reports, and CI gate
 export USER_A_TOKEN="<jwt-for-user-a>"
 export USER_B_TOKEN="<jwt-for-user-b>"
+export BID_A="<basket-id-a>"
+export BID_B="<basket-id-b>"
 apiguard audit http://127.0.0.1:3000 \
   --policy examples/juice-shop-policy.yaml \
   --json-out reports/audit.json \
@@ -205,7 +207,14 @@ roles:
 
 rules:
   - method: GET
-    path: /rest/basket/2
+    path: /rest/basket/${BID_A}
+    role: user_a
+    expected_statuses: [200]
+    positive_control: true
+    description: "Positive control: User A can read own basket"
+
+  - method: GET
+    path: /rest/basket/${BID_B}
     role: user_a
     expected_statuses: [401, 403]
     severity: High

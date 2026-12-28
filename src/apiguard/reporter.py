@@ -98,7 +98,10 @@ def print_console_report(report: AuditReport, console: Console | None = None) ->
 
     counts = report.severity_counts()
     summary_line = " | ".join(f"{sev}: {cnt}" for sev, cnt in counts.items())
-    out.print(f"Total Findings: [bold]{len(report.findings)}[/bold] ({summary_line})\n")
+    out.print(f"Total Findings: [bold]{len(report.findings)}[/bold] ({summary_line})")
+    if report.has_execution_errors():
+        out.print("[bold yellow]Status: INCOMPLETE[/bold yellow] (connectivity error or failed positive control)")
+    out.print()
 
     table = Table(show_header=True, header_style="bold white on navy_blue")
     table.add_column("Rule", style="dim", no_wrap=True)

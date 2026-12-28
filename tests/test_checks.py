@@ -393,6 +393,125 @@ def test_cli_fail_on_gate_triggers_exit_1_and_safe_methods_skips_delete(
     assert "GET /api/secret" in seen_methods
 
 
+def test_policy_env_vars_in_rule_paths_and_positive_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy_file = tmp_path / "bola-policy.yaml"
+    policy_file.write_text(
+        'roles:\n  user_a:\n    bearer_token: "${TOK_A}"\n  user_b:\n    bearer_token: "${TOK_B}"\n'
+        "rules:\n"
+        "  - method: GET\n    path: /rest/basket/${BID_A}\n    role: user_a\n    expected_statuses: [200]\n    positive_control: true\n"
+        "  - method: GET\n    path: /rest/basket/${BID_B}\n    role: user_b\n    expected_statuses: [200]\n    positive_control: true\n"
+        "  - method: GET\n    path: /rest/basket/${BID_B}\n    role: user_a\n    expected_statuses: [401, 403]\n    severity: High\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("TOK_A", "token-a")
+    monkeypatch.setenv("TOK_B", "token-b")
+    monkeypatch.setenv("BID_A", "11")
+    monkeypatch.delenv("BID_B", raising=False)
+    with pytest.raises(ValueError, match="BID_B"):
+        load_policy_manifest(policy_file)
+
+    monkeypatch.setenv("BID_B", "22")
+    loaded = load_policy_manifest(policy_file)
+    assert loaded["rules"][0]["path"] == "/rest/basket/11"
+    assert loaded["rules"][2]["path"] == "/rest/basket/22"
+
+    # When positive controls pass (200) and BOLA check fails (200 instead of 401/403), only AUTHZ-03 fires
+    def bola_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"basket": request.url.path})
+
+    with httpx.Client(transport=httpx.MockTransport(bola_handler)) as client:
+        findings = run_auth_matrix_checks(client, "https://api.example.com", loaded)
+
+    assert [f.rule_id for f in findings] == ["AUTHZ-03"]
+
+
+def test_failed_positive_control_is_not_bola_and_exits_2_even_with_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy_file = tmp_path / "ctrl-fail.yaml"
+    policy_file.write_text(
+        "roles:\n  user_a:\n    bearer_token: tok-a\nrules:\n"
+        "  - method: GET\n    path: /rest/basket/1\n    role: user_a\n    expected_statuses: [200]\n    positive_control: true\n"
+        "  - method: GET\n    path: /rest/basket/2\n    role: user_a\n    expected_statuses: [401, 403]\n    severity: High\n",
+        encoding="utf-8",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/basket/1":
+            return httpx.Response(401)  # positive control fails
+        if request.url.path == "/rest/basket/2":
+            return httpx.Response(200)  # BOLA finding also exists
+        return httpx.Response(200)  # root lacks CSP/HSTS -> findings exist
+
+    real_client = httpx.Client
+
+    def patched_client(*args: object, **kwargs: object) -> httpx.Client:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("apiguard.cli.httpx.Client", patched_client)
+    json_out = tmp_path / "report.json"
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "https://api.example.com",
+            "--policy",
+            str(policy_file),
+            "--json-out",
+            str(json_out),
+            "--fail-on",
+            "High",
+        ],
+    )
+    assert result.exit_code == 2
+    parsed = json.loads(json_out.read_text(encoding="utf-8"))
+    assert parsed["summary"]["audit_incomplete"] is True
+    ctrl_findings = [f for f in parsed["findings"] if f["rule_id"].startswith("CTRL-")]
+    assert len(ctrl_findings) == 1
+    assert ctrl_findings[0]["category"] == "ControlFailure"
+    assert any(f["rule_id"] == "AUTHZ-02" for f in parsed["findings"])
+
+
+def test_exposure_probe_error_marks_audit_incomplete_and_exits_2_with_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/metrics":
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(200)  # root triggers HDR findings too
+
+    real_client = httpx.Client
+
+    def patched_client(*args: object, **kwargs: object) -> httpx.Client:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("apiguard.cli.httpx.Client", patched_client)
+    json_out = tmp_path / "exp-err.json"
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "audit",
+            "https://api.example.com",
+            "--json-out",
+            str(json_out),
+            "--fail-on",
+            "Medium",
+        ],
+    )
+    assert result.exit_code == 2
+    parsed = json.loads(json_out.read_text(encoding="utf-8"))
+    assert parsed["summary"]["audit_incomplete"] is True
+    assert parsed["summary"]["has_execution_errors"] is True
+    assert any(f["rule_id"] == "EXP-ERR" and f["category"] == "Connectivity" for f in parsed["findings"])
+
+
 def test_cli_inspect_jwt_stdin_and_version_flag() -> None:
     future_exp = int(time.time()) + 3600
     token = ".".join([_b64json({"alg": "HS256"}), _b64json({"sub": "1", "iat": int(time.time()), "exp": future_exp}), "sig"])

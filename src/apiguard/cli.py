@@ -169,15 +169,15 @@ def audit(
 
     print_console_report(report)
 
-    if _should_fail(report, fail_severity):
-        raise typer.Exit(code=1)
-
-    if fail_severity is not None and report.has_execution_errors():
+    if report.has_execution_errors():
         typer.echo(
-            "Audit incomplete: one or more checks failed due to connectivity errors; failing CI gate.",
+            "Audit incomplete: connectivity error or failed positive control occurred.",
             err=True,
         )
         raise typer.Exit(code=2)
+
+    if _should_fail(report, fail_severity):
+        raise typer.Exit(code=1)
 
 
 @app.command("inspect-jwt")

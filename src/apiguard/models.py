@@ -73,8 +73,8 @@ class AuditReport:
         self.findings.extend(findings)
 
     def has_execution_errors(self) -> bool:
-        """Return True if any probe failed to execute due to connectivity errors."""
-        return any(f.category == "Connectivity" for f in self.findings)
+        """Return True if any probe failed to execute or a positive control failed."""
+        return any(f.category in {"Connectivity", "ControlFailure"} for f in self.findings)
 
     def sorted_findings(self) -> list[Finding]:
         """Return findings sorted from highest to lowest severity."""
@@ -97,6 +97,7 @@ class AuditReport:
             "generated_at": self.generated_at,
             "summary": {
                 "total": len(self.findings),
+                "audit_incomplete": self.has_execution_errors(),
                 "has_execution_errors": self.has_execution_errors(),
                 "by_severity": self.severity_counts(),
             },

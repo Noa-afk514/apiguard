@@ -1,10 +1,13 @@
 # Declarative Two-User RBAC & BOLA Authorization Policy for OWASP Juice Shop
-# Demonstrates both unauthenticated access checks (anonymous) and cross-tenant
-# Broken Object Level Authorization (User A accessing User B's resources).
+# Demonstrates unauthenticated checks, positive controls (each user reading
+# their own basket -> 200), and cross-tenant BOLA checks (each user reading
+# the other's basket -> expected 401/403).
 #
-# Supply runtime tokens via environment variables (never commit real secrets):
+# Supply runtime tokens & basket IDs via environment variables:
 #   export USER_A_TOKEN="<jwt-for-user-a>"
 #   export USER_B_TOKEN="<jwt-for-user-b>"
+#   export BID_A="<basket-id-for-user-a>"
+#   export BID_B="<basket-id-for-user-b>"
 
 roles:
   anonymous: {}
@@ -15,12 +18,12 @@ roles:
 
 rules:
   - method: GET
-    path: /rest/basket/1
+    path: /rest/basket/${BID_A}
     role: anonymous
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 7.5
-    description: Unauthenticated caller must not access customer basket #1
+    description: Unauthenticated caller must not access User A's basket (${BID_A})
 
   - method: GET
     path: /api/Users
@@ -39,17 +42,31 @@ rules:
     description: Unauthenticated caller must not view order history
 
   - method: GET
-    path: /rest/basket/2
+    path: /rest/basket/${BID_A}
+    role: user_a
+    expected_statuses: [200]
+    positive_control: true
+    description: "Positive control: User A can access own basket (/rest/basket/${BID_A})"
+
+  - method: GET
+    path: /rest/basket/${BID_B}
+    role: user_b
+    expected_statuses: [200]
+    positive_control: true
+    description: "Positive control: User B can access own basket (/rest/basket/${BID_B})"
+
+  - method: GET
+    path: /rest/basket/${BID_B}
     role: user_a
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 8.1
-    description: "Cross-user BOLA: User A must not read User B's basket (/rest/basket/2)"
+    description: "Cross-user BOLA: User A must not read User B's basket (/rest/basket/${BID_B})"
 
   - method: GET
-    path: /rest/basket/1
+    path: /rest/basket/${BID_A}
     role: user_b
     expected_statuses: [401, 403]
     severity: High
     cvss_score: 8.1
-    description: "Cross-user BOLA: User B must not read User A's basket (/rest/basket/1)"
+    description: "Cross-user BOLA: User B must not read User A's basket (/rest/basket/${BID_A})"

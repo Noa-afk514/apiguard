@@ -55,7 +55,7 @@ jobs:
           else:
               raise SystemExit("Timed out waiting for Juice Shop")
 
-          def register_and_login(email: str, password: str) -> str:
+          def register_and_login(email: str, password: str) -> tuple[str, int]:
               reg_payload = json.dumps({
                   "email": email,
                   "password": password,
@@ -83,15 +83,22 @@ jobs:
               )
               with urllib.request.urlopen(login_req, timeout=5) as resp:
                   body = json.loads(resp.read().decode("utf-8"))
-              return body["authentication"]["token"]
+              auth = body["authentication"]
+              token = auth["token"]
+              bid = auth.get("bid")
+              if bid is None:
+                  raise SystemExit(f"Login response for {email} did not include authentication.bid: {body}")
+              return token, int(bid)
 
-          user_a_token = register_and_login("usera@apiguard.local", "ApiGuardTest!2026A")
-          user_b_token = register_and_login("userb@apiguard.local", "ApiGuardTest!2026B")
+          user_a_token, bid_a = register_and_login("usera@apiguard.local", "ApiGuardTest!2026A")
+          user_b_token, bid_b = register_and_login("userb@apiguard.local", "ApiGuardTest!2026B")
 
           with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env_file:
               env_file.write(f"USER_A_TOKEN={user_a_token}\n")
               env_file.write(f"USER_B_TOKEN={user_b_token}\n")
-          print("Provisioned two test users for cross-user BOLA verification.")
+              env_file.write(f"BID_A={bid_a}\n")
+              env_file.write(f"BID_B={bid_b}\n")
+          print(f"Provisioned User A (bid={bid_a}) and User B (bid={bid_b}) for BOLA verification.")
           EOF
 
       - name: Run ApiGuard Security & Two-User BOLA Policy Audit
@@ -116,7 +123,7 @@ jobs:
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
           echo "ApiGuard exited with code $status"
           if [ "$status" -ge 2 ]; then
-            echo "Execution, connectivity, or schema error (exit code $status)"
+            echo "Incomplete audit, failed positive control, connectivity, or schema error (exit code $status)"
             exit "$status"
           fi
           if [ "${{ inputs.fail_on_findings }}" = "true" ] && [ "$status" -ne 0 ]; then
@@ -152,6 +159,7 @@ jobs:
               f"- **Total Findings:** **{summary['total']}** "
               f"(Critical: {counts['Critical']}, High: {counts['High']}, "
               f"Medium: {counts['Medium']}, Low: {counts['Low']}, Info: {counts['Info']})",
+              f"- **Audit Incomplete:** `{summary.get('audit_incomplete', False)}`",
               f"- **CI Gate (`--fail-on High`):** Exit code `{exit_code}`",
               "",
               "| Rule | Severity | Score | Finding |",
