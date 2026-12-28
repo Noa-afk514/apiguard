@@ -280,7 +280,9 @@ jobs:
 
 ```text
 apiguard/
-├── .github/workflows/ci.yml        # Automated Ruff lint + pytest CI pipeline
+├── .github/workflows/
+│   ├── ci.yml                      # Automated Ruff lint + pytest CI pipeline
+│   └── live-demo-audit.yml         # Manual CI demo scanning an OWASP Juice Shop container
 ├── docs/screenshots/               # Live CLI, JWT linter & HTML report screenshots
 ├── examples/juice-shop-policy.yaml # Declarative RBAC/BOLA policy manifest
 ├── samples/                        # Verified JSON & HTML sample outputs

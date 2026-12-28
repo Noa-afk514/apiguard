@@ -1,0 +1,114 @@
+name: Live Demo Audit (OWASP Juice Shop)
+
+on:
+  workflow_dispatch:
+    inputs:
+      fail_on_findings:
+        description: "Fail the workflow step when High/Critical findings are detected"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  live-security-audit:
+    runs-on: ubuntu-latest
+    services:
+      juice-shop:
+        image: bkimminich/juice-shop:latest
+        ports:
+          - 3000:3000
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ApiGuard
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+
+      - name: Wait for OWASP Juice Shop container
+        run: |
+          python - <<'EOF'
+          import time
+          import urllib.request
+
+          for _ in range(45):
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:3000", timeout=2) as r:
+                      if r.status == 200:
+                          print("OWASP Juice Shop is ready on http://127.0.0.1:3000")
+                          break
+              except Exception:
+                  time.sleep(2)
+          else:
+              raise SystemExit("Timed out waiting for Juice Shop")
+          EOF
+
+      - name: Run ApiGuard Security & Policy Audit
+        id: audit
+        run: |
+          set +e
+          apiguard audit http://127.0.0.1:3000 \
+            --policy examples/juice-shop-policy.yaml \
+            --json-out reports/juice-shop-audit.json \
+            --html-out reports/juice-shop-audit.html \
+            --fail-on High
+          status=$?
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          echo "ApiGuard exited with code $status (1 = CI severity gate triggered)"
+          if [ "${{ inputs.fail_on_findings }}" = "true" ] && [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+
+      - name: Run Offline JWT Hygiene Linter Demo
+        run: |
+          apiguard inspect-jwt "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxMDAxIiwicm9sZSI6ImFkbWluIiwicGFzc3dvcmQiOiJzZWNyZXQifQ."
+
+      - name: Publish Audit Summary to Job Summary
+        if: always()
+        env:
+          AUDIT_EXIT_CODE: ${{ steps.audit.outputs.exit_code }}
+        run: |
+          python - <<'EOF'
+          import json
+          import os
+          from pathlib import Path
+
+          report_path = Path("reports/juice-shop-audit.json")
+          if not report_path.exists():
+              raise SystemExit(0)
+
+          data = json.loads(report_path.read_text(encoding="utf-8"))
+          summary = data["summary"]
+          counts = summary["by_severity"]
+          exit_code = os.environ.get("AUDIT_EXIT_CODE", "n/a")
+          lines = [
+              "## 🛡️ ApiGuard Live Audit Summary",
+              "",
+              f"- **Target:** `{data['target_url']}`",
+              f"- **Total Findings:** **{summary['total']}** "
+              f"(Critical: {counts['Critical']}, High: {counts['High']}, "
+              f"Medium: {counts['Medium']}, Low: {counts['Low']}, Info: {counts['Info']})",
+              f"- **CI Gate (`--fail-on High`):** Exit code `{exit_code}`",
+              "",
+              "| Rule | Severity | CVSS | Finding |",
+              "| :--- | :--- | ---: | :--- |",
+          ]
+          for f in data["findings"]:
+              lines.append(f"| `{f['rule_id']}` | {f['severity']} | {f['cvss_score']:.1f} | {f['title']} |")
+
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text("\n".join(lines) + "\n", encoding="utf-8")
+          EOF
+
+      - name: Upload HTML & JSON Audit Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apiguard-audit-reports
+          path: reports/
